@@ -132,10 +132,12 @@ pub struct Input {
     keys: KeyState,
 }
 
-/// The keys that `input.key` holds, so that `input.release` can let them go
+/// The keys and buttons that `input.key` and `input.button` hold, so that `input.release` can let them go
 #[derive(Default)]
 struct KeyState {
     held: Vec<u32>,
+    /// Pressed pointer buttons, as evdev codes, in the order of pressing
+    buttons: Vec<u32>,
     /// Keys whose Shift was pressed for them, not by the caller
     auto_shift: Vec<u32>,
     /// Characters that `input.key` pressed by keysym: they are typed at the press, and only remembered until the release
@@ -158,6 +160,24 @@ impl KeyState {
         self.held.retain(|&c| c != code);
         if down {
             self.held.push(code);
+        }
+        Ok(true)
+    }
+
+    /// Returns whether the button changed its state; a repeated press or a release of a button that is up does nothing
+    fn press_button(
+        &mut self,
+        backend: &mut dyn Backend,
+        code: u32,
+        down: bool,
+    ) -> Result<bool, BackendError> {
+        if self.buttons.contains(&code) == down {
+            return Ok(false);
+        }
+        backend.button(code, down)?;
+        self.buttons.retain(|&c| c != code);
+        if down {
+            self.buttons.push(code);
         }
         Ok(true)
     }
@@ -211,9 +231,15 @@ impl KeyState {
         Ok(true)
     }
 
-    /// Releases every held key, the last pressed first; reports the first failure after trying all
+    /// Releases every held button, then every held key, the last pressed first; reports the first failure after
+    /// trying all
     fn release_all(&mut self, backend: &mut dyn Backend) -> Result<(), BackendError> {
         let mut first_error = None;
+        for code in std::mem::take(&mut self.buttons).into_iter().rev() {
+            if let Err(e) = backend.button(code, false) {
+                first_error.get_or_insert(e);
+            }
+        }
         for code in std::mem::take(&mut self.held).into_iter().rev() {
             if let Err(e) = backend.key(code, false) {
                 first_error.get_or_insert(e);
@@ -274,75 +300,84 @@ impl Input {
     /// Runs an `input.*` method
     pub fn call(&mut self, method: &str, params: &Value) -> Result<Value, InputError> {
         match method {
-            "input.info" => self.run(|backend, _| {
-                let (x, y, width, height) = backend.region();
-                Ok(json!({
-                    "backend": backend.name(),
-                    "region": {"x": x, "y": y, "width": width, "height": height},
-                    "layout": backend.layout(),
-                    "unicode": backend.unicode().name(),
-                }))
-            }),
-            "input.pointerMove" => {
-                let p: MoveParams = parse(params)?;
-                if !(p.x.is_finite() && p.y.is_finite()) {
-                    return Err(InputError::InvalidParams("x and y must be finite".into()));
-                }
-                self.run(|backend, _| backend.pointer_move(p.x, p.y).map(|()| json!({})))
-            }
-            "input.button" => {
-                let p: ButtonParams = parse(params)?;
-                let code = *BUTTONS.get(p.button as usize).ok_or_else(|| {
-                    InputError::InvalidParams(format!("unknown button {}; use 0 to 4", p.button))
-                })?;
-                self.run(|backend, _| backend.button(code, p.down).map(|()| json!({})))
-            }
-            "input.key" => {
-                let p: KeyParams = parse(params)?;
-                let mut chars = p.char.iter().flat_map(|c| c.chars());
-                let key = match (p.code, chars.next(), chars.next()) {
-                    (Some(code), None, _) => Key::Code(code),
-                    (None, Some(c), None) => Key::Char(c),
-                    _ => {
-                        return Err(InputError::InvalidParams(
-                            "give either code or a single char".into(),
-                        ))
-                    }
-                };
-                self.run(|backend, keys| {
-                    match key {
-                        Key::Code(code) => keys.press(backend, code, p.down),
-                        Key::Char(c) => keys.press_char(backend, c, p.down),
-                    }
-                    .map(|changed| json!({ "changed": changed }))
-                })
-            }
-            "input.release" => {
-                // Nothing to release without a connection or held keys, so do not connect for it
-                if self.backend.is_none() || self.keys.held.is_empty() {
-                    self.keys.typed.clear();
-                    return Ok(json!({}));
-                }
-                self.run(|backend, keys| keys.release_all(backend).map(|()| json!({})))
-            }
-            "input.type" => {
-                let p: TypeParams = parse(params)?;
-                if p.text.chars().count() > MAX_TYPE_CHARS {
-                    return Err(InputError::InvalidParams(format!(
-                        "the text is longer than {MAX_TYPE_CHARS} characters; type it in parts"
-                    )));
-                }
-                self.run(|backend, state| {
-                    let steps = plan_text(backend, &p.text)?;
-                    ensure_nothing_held(backend, &steps, &state.held)?;
-                    let shift_held = state.held.contains(&keys::KEY_LEFTSHIFT);
-                    type_steps(backend, &steps, shift_held).map(|()| json!({}))
-                })
-            }
+            "input.info" => self.handle_info(),
+            "input.pointerMove" => self.handle_pointer_move(params),
+            "input.button" => self.handle_button(params),
+            "input.key" => self.handle_key(params),
+            "input.release" => self.handle_release(),
+            "input.type" => self.handle_type(params),
             other => Err(InputError::MethodNotFound(format!(
                 "method '{other}' is not implemented"
             ))),
         }
+    }
+
+    fn handle_info(&mut self) -> Result<Value, InputError> {
+        self.run(|backend, _| {
+            let (x, y, width, height) = backend.region();
+            Ok(json!({
+                "backend": backend.name(),
+                "region": {"x": x, "y": y, "width": width, "height": height},
+                "layout": backend.layout(),
+                "unicode": backend.unicode().name(),
+            }))
+        })
+    }
+
+    fn handle_pointer_move(&mut self, params: &Value) -> Result<Value, InputError> {
+        let p: MoveParams = parse(params)?;
+        if !(p.x.is_finite() && p.y.is_finite()) {
+            return Err(InputError::InvalidParams("x and y must be finite".into()));
+        }
+        self.run(|backend, _| backend.pointer_move(p.x, p.y).map(|()| json!({})))
+    }
+
+    fn handle_button(&mut self, params: &Value) -> Result<Value, InputError> {
+        let p: ButtonParams = parse(params)?;
+        let code = *BUTTONS.get(p.button as usize).ok_or_else(|| {
+            InputError::InvalidParams(format!("unknown button {}; use 0 to 4", p.button))
+        })?;
+        self.run(|backend, state| {
+            state
+                .press_button(backend, code, p.down)
+                .map(|changed| json!({ "changed": changed }))
+        })
+    }
+
+    fn handle_key(&mut self, params: &Value) -> Result<Value, InputError> {
+        let p: KeyParams = parse(params)?;
+        let key = parse_key(&p)?;
+        self.run(|backend, keys| {
+            match key {
+                Key::Code(code) => keys.press(backend, code, p.down),
+                Key::Char(c) => keys.press_char(backend, c, p.down),
+            }
+            .map(|changed| json!({ "changed": changed }))
+        })
+    }
+
+    fn handle_release(&mut self) -> Result<Value, InputError> {
+        // Nothing to release without a connection or held keys and buttons, so do not connect for it
+        if self.backend.is_none() || (self.keys.held.is_empty() && self.keys.buttons.is_empty()) {
+            self.keys.typed.clear();
+            return Ok(json!({}));
+        }
+        self.run(|backend, keys| keys.release_all(backend).map(|()| json!({})))
+    }
+
+    fn handle_type(&mut self, params: &Value) -> Result<Value, InputError> {
+        let p: TypeParams = parse(params)?;
+        if p.text.chars().count() > MAX_TYPE_CHARS {
+            return Err(InputError::InvalidParams(format!(
+                "the text is longer than {MAX_TYPE_CHARS} characters; type it in parts"
+            )));
+        }
+        self.run(|backend, state| {
+            let steps = plan_text(backend, &p.text)?;
+            ensure_nothing_held(backend, &steps, &state.held)?;
+            let shift_held = state.held.contains(&keys::KEY_LEFTSHIFT);
+            type_steps(backend, &steps, shift_held).map(|()| json!({}))
+        })
     }
 
     /// Runs an operation on the backend; a lost connection is dropped, so that the next call connects again
@@ -712,6 +747,18 @@ fn wait_for(
 #[cfg(not(target_os = "linux"))]
 fn connect_to_compositor() -> Result<Box<dyn Backend>, String> {
     Err("input injection needs a Linux desktop session".into())
+}
+
+/// The key of an `input.key` request: exactly one of a code and a single character
+fn parse_key(p: &KeyParams) -> Result<Key, InputError> {
+    let mut chars = p.char.iter().flat_map(|c| c.chars());
+    match (p.code, chars.next(), chars.next()) {
+        (Some(code), None, _) => Ok(Key::Code(code)),
+        (None, Some(c), None) => Ok(Key::Char(c)),
+        _ => Err(InputError::InvalidParams(
+            "give either code or a single char".into(),
+        )),
+    }
 }
 
 fn parse<T: for<'de> Deserialize<'de>>(params: &Value) -> Result<T, InputError> {
@@ -1181,6 +1228,42 @@ mod tests {
             assert!(input.call("input.key", &params).is_ok());
         }
         assert_eq!(*log.borrow(), ["key 30 true", "key 30 false"]);
+    }
+
+    #[test]
+    fn ignores_a_repeated_press_and_a_stray_release_of_a_button() {
+        let (mut input, log) = input();
+        let mut changed = vec![];
+        for down in [false, true, true, false, false] {
+            let result = input
+                .call("input.button", &json!({"button": 0, "down": down}))
+                .ok()
+                .unwrap();
+            changed.push(result["changed"].as_bool().unwrap());
+        }
+        assert_eq!(changed, [false, true, false, true, false]);
+        assert_eq!(*log.borrow(), ["button 0x110 true", "button 0x110 false"]);
+    }
+
+    #[test]
+    fn releases_the_held_buttons_before_the_keys() {
+        let (mut input, log) = input();
+        for (method, params) in [
+            ("input.key", json!({"code": 29, "down": true})),
+            ("input.button", json!({"button": 0, "down": true})),
+            ("input.button", json!({"button": 2, "down": true})),
+        ] {
+            assert!(input.call(method, &params).is_ok());
+        }
+        log.borrow_mut().clear();
+        assert!(input.call("input.release", &Value::Null).is_ok());
+        assert_eq!(
+            *log.borrow(),
+            ["button 0x111 false", "button 0x110 false", "key 29 false"]
+        );
+        log.borrow_mut().clear();
+        assert!(input.call("input.release", &Value::Null).is_ok());
+        assert!(log.borrow().is_empty());
     }
 
     #[test]

@@ -1,8 +1,8 @@
 import type {Rect as W3CRect} from '@appium/types';
 import {errors} from 'appium/driver.js';
 
-import {CoordType, getRefKey} from '../atspi/index.js';
-import type {WindowInfo} from '../atspi/index.js';
+import {CoordType, getRefKey, isGoneError} from '../atspi/index.js';
+import type {ObjectRef, WindowInfo} from '../atspi/index.js';
 import type {LinuxDriver} from '../driver.js';
 import type {CompositorWindow, WindowChange} from '../helper/index.js';
 import {matchWindow} from './window-match.js';
@@ -17,6 +17,12 @@ declare module '../driver.js' {
     maximizeWindow(): Promise<W3CRect>;
     minimizeWindow(): Promise<W3CRect>;
     fullScreenWindow(): Promise<W3CRect>;
+    /** @internal */
+    getWindowOrigin(): Promise<{x: number; y: number}>;
+    /** @internal */
+    getElementWindowOrigin(elementId: string): Promise<{x: number; y: number}>;
+    /** @internal */
+    getElementCenterInWindow(elementId: string): Promise<{x: number; y: number}>;
   }
 }
 
@@ -144,6 +150,68 @@ export async function minimizeWindow(this: LinuxDriver): Promise<W3CRect> {
  */
 export async function fullScreenWindow(this: LinuxDriver): Promise<W3CRect> {
   return await changeWindow(this, {fullscreen: true, minimized: false});
+}
+
+/**
+ * @returns The screen position of the top-left corner of the content area of the current window, which is what
+ *   AT-SPI coordinates of its elements start at
+ * @throws {errors.UnsupportedOperationError} If the session has no window channel, or the window cannot be told
+ *   from the others of the application
+ */
+export async function getWindowOrigin(this: LinuxDriver): Promise<{x: number; y: number}> {
+  const {client} = await locateWindow(this, await resolveCurrentWindow(this));
+  return {x: client.x, y: client.y};
+}
+
+/**
+ * @param elementId - An element of the application
+ * @returns The screen position of the corner of the content area of the window that contains the element, which is
+ *   not necessarily the current one
+ * @throws {errors.StaleElementReferenceError} If the element no longer exists
+ * @throws {errors.UnsupportedOperationError} If the session has no window channel, or the element is in a menu or
+ *   popup, which the compositor does not know as a window
+ */
+export async function getElementWindowOrigin(this: LinuxDriver, elementId: string): Promise<{x: number; y: number}> {
+  const {atspi, appRef} = this.requireApp();
+  return await readElement(this, elementId, async (ref) => {
+    const window = await atspi.findWindowOf(appRef, ref);
+    if (!window) {
+      throw new errors.UnsupportedOperationError(
+        'The element is in a menu or popup, which the compositor does not know as a window',
+      );
+    }
+    const {client} = await locateWindow(this, window);
+    return {x: client.x, y: client.y};
+  });
+}
+
+/**
+ * @param elementId - An element of the application
+ * @returns The center of the element, measured from the corner of its window
+ * @throws {errors.StaleElementReferenceError} If the element no longer exists
+ */
+export async function getElementCenterInWindow(this: LinuxDriver, elementId: string): Promise<{x: number; y: number}> {
+  const {atspi} = this.requireApp();
+  return await readElement(this, elementId, async (ref) => {
+    const rect = await atspi.getExtents(ref, CoordType.Window);
+    return {x: rect.x + rect.width / 2, y: rect.y + rect.height / 2};
+  });
+}
+
+async function readElement<T>(
+  driver: LinuxDriver,
+  elementId: string,
+  read: (ref: ObjectRef) => Promise<T>,
+): Promise<T> {
+  const ref = driver.elements.resolve(elementId);
+  try {
+    return await read(ref);
+  } catch (e) {
+    if (isGoneError(e)) {
+      throw new errors.StaleElementReferenceError('The element no longer exists');
+    }
+    throw e;
+  }
 }
 
 async function changeWindow(driver: LinuxDriver, change: WindowChange): Promise<W3CRect> {
