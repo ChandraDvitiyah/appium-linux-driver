@@ -24,7 +24,7 @@ export const REGISTRY_ROOT: ObjectRef = {
 };
 
 /** Stable string key of an accessible object */
-export const refKey = (ref: ObjectRef): string => `${ref.bus}${ref.path}`;
+export const getRefKey = (ref: ObjectRef): string => `${ref.bus}${ref.path}`;
 /** Whether the reference points to no object */
 export const isNullRef = (ref: ObjectRef): boolean => !ref.bus || ref.path === NULL_PATH;
 
@@ -67,15 +67,6 @@ export interface AtspiConnection {
   close(): void;
 }
 
-/** The session bus address: the environment, else the standard per-user socket that systemd creates */
-async function sessionBusAddress(): Promise<string | null> {
-  if (process.env.DBUS_SESSION_BUS_ADDRESS) {
-    return process.env.DBUS_SESSION_BUS_ADDRESS;
-  }
-  const socket = process.env.XDG_RUNTIME_DIR ? path.join(process.env.XDG_RUNTIME_DIR, 'bus') : null;
-  return socket && (await fs.exists(socket)) ? `unix:path=${socket}` : null;
-}
-
 /**
  * Connects to the session bus, asks it for the AT-SPI bus address and connects to that bus.
  *
@@ -83,7 +74,7 @@ async function sessionBusAddress(): Promise<string | null> {
  * @throws {Error} If there is no session bus or at-spi2-core is not running
  */
 export async function connectAtspi(timeoutMs?: number): Promise<AtspiConnection> {
-  const busAddress = await sessionBusAddress();
+  const busAddress = await resolveSessionBusAddress();
   if (!busAddress) {
     throw new Error(
       'DBUS_SESSION_BUS_ADDRESS is not set and there is no $XDG_RUNTIME_DIR/bus. Start Appium inside the desktop ' +
@@ -206,4 +197,13 @@ class DbusNativeTransport implements AtspiTransport {
   close(): void {
     this.bus.connection.end();
   }
+}
+
+/** The session bus address: the environment, else the standard per-user socket that systemd creates */
+async function resolveSessionBusAddress(): Promise<string | null> {
+  if (process.env.DBUS_SESSION_BUS_ADDRESS) {
+    return process.env.DBUS_SESSION_BUS_ADDRESS;
+  }
+  const socket = process.env.XDG_RUNTIME_DIR ? path.join(process.env.XDG_RUNTIME_DIR, 'bus') : null;
+  return socket && (await fs.exists(socket)) ? `unix:path=${socket}` : null;
 }

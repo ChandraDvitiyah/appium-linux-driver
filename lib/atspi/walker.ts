@@ -1,6 +1,6 @@
-import {roleName} from './roles.js';
+import {getRoleName} from './roles.js';
 import {decodeStates} from './states.js';
-import {ATSPI, isNullRef, refKey, unwrapVariant} from './transport.js';
+import {ATSPI, isNullRef, getRefKey, unwrapVariant} from './transport.js';
 import type {AtspiTransport, ObjectRef} from './transport.js';
 
 const ACCESSIBLE = `${ATSPI}.Accessible`;
@@ -49,29 +49,6 @@ const DEFAULT_MAX_NODES = 50_000;
 /** Calls in flight at once; an unbounded burst on a big tree outlasts the per-call timeout of the busy app */
 const MAX_CONCURRENT_CALLS = 64;
 
-/** Limits how many of the wrapped async operations run at the same time */
-function createLimiter(limit: number): <T>(op: () => Promise<T>) => Promise<T> {
-  let active = 0;
-  const waiting: (() => void)[] = [];
-  return async <T>(op: () => Promise<T>): Promise<T> => {
-    if (active >= limit) {
-      await new Promise<void>((resolve) => waiting.push(resolve)); // the finishing call hands its slot over
-    } else {
-      active++;
-    }
-    try {
-      return await op();
-    } finally {
-      const next = waiting.shift();
-      if (next) {
-        next();
-      } else {
-        active--;
-      }
-    }
-  };
-}
-
 /**
  * Walks the accessibility tree below `root`.
  *
@@ -94,7 +71,7 @@ export async function walkTree(
   const limited = createLimiter(MAX_CONCURRENT_CALLS);
 
   const visit = async (ref: ObjectRef, depth: number): Promise<NodeInfo | null> => {
-    const key = refKey(ref);
+    const key = getRefKey(ref);
     if (seen.has(key) || seen.size >= maxNodes) {
       return null;
     }
@@ -120,7 +97,7 @@ export async function walkTree(
       return {
         ref,
         role,
-        roleName: roleName(role),
+        roleName: getRoleName(role),
         ...parseProps(props),
         states: decodeStates(states),
         interfaces: interfaces.map((i) => i.replace(`${ATSPI}.`, '')),
@@ -138,7 +115,7 @@ export async function walkTree(
 
   const tree = await visit(root, 0);
   if (!tree) {
-    throw new Error(`Cannot read the accessibility tree of ${refKey(root)}`);
+    throw new Error(`Cannot read the accessibility tree of ${getRefKey(root)}`);
   }
   return tree;
 }
@@ -171,9 +148,32 @@ function parseProps(raw: unknown): NodeProps {
       map.set(key, unwrapVariant(value));
     }
   }
-  const str = (key: string): string => {
+  const readString = (key: string): string => {
     const v = map.get(key);
     return typeof v === 'string' ? v : '';
   };
-  return {name: str('Name'), description: str('Description'), accessibleId: str('AccessibleId')};
+  return {name: readString('Name'), description: readString('Description'), accessibleId: readString('AccessibleId')};
+}
+
+/** Limits how many of the wrapped async operations run at the same time */
+function createLimiter(limit: number): <T>(op: () => Promise<T>) => Promise<T> {
+  let active = 0;
+  const waiting: (() => void)[] = [];
+  return async <T>(op: () => Promise<T>): Promise<T> => {
+    if (active >= limit) {
+      await new Promise<void>((resolve) => waiting.push(resolve)); // the finishing call hands its slot over
+    } else {
+      active++;
+    }
+    try {
+      return await op();
+    } finally {
+      const next = waiting.shift();
+      if (next) {
+        next();
+      } else {
+        active--;
+      }
+    }
+  };
 }
