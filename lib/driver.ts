@@ -1,0 +1,204 @@
+import type {ChildProcess} from 'node:child_process';
+
+import type {
+  DefaultCreateSessionResult,
+  DriverCaps,
+  DriverOpts,
+  ExternalDriver,
+  InitialOpts,
+  StringRecord,
+  W3CDriverCaps,
+} from '@appium/types';
+import {BaseDriver, errors} from 'appium/driver.js';
+
+import {
+  launchApp,
+  listApplications,
+  terminateApp,
+  waitForApplication,
+  waitForStableTree,
+  connectAtspi,
+  enableAccessibility,
+} from './atspi/index.js';
+import type {AppInfo, AtspiConnection, ObjectRef} from './atspi/index.js';
+import {linuxListApplications} from './commands/applications.js';
+import {
+  clear,
+  click,
+  elementDisplayed,
+  elementEnabled,
+  elementSelected,
+  getAttribute,
+  getElementRect,
+  getName,
+  getText,
+  setValue,
+} from './commands/element.js';
+import {execute} from './commands/execute.js';
+import {findElOrEls} from './commands/find.js';
+import {getPageSource} from './commands/source.js';
+import {DEFAULT_LAUNCH_TIMEOUT_MS, LINUX_CONSTRAINTS} from './constraints.js';
+import type {LinuxConstraints} from './constraints.js';
+import {ElementRegistry} from './element-registry.js';
+import {executeMethodMap} from './execute-method-map.js';
+
+type LinuxDriverOpts = DriverOpts<LinuxConstraints>;
+type LinuxDriverCaps = DriverCaps<LinuxConstraints>;
+type W3CLinuxDriverCaps = W3CDriverCaps<LinuxConstraints>;
+
+/** Appium driver that automates Linux desktop apps through the AT-SPI accessibility bus */
+export class LinuxDriver
+  extends BaseDriver<LinuxConstraints, StringRecord>
+  implements ExternalDriver<LinuxConstraints, string, StringRecord>
+{
+  /** `linux:` execute methods, see `execute-method-map.ts` */
+  static executeMethodMap = executeMethodMap;
+
+  /** @internal Connection to the AT-SPI bus; set while a session is active */
+  atspi: AtspiConnection | null = null;
+  /** @internal Root accessible of the automated application */
+  appRef: ObjectRef | null = null;
+  /** @internal */
+  appInfo: AppInfo | null = null;
+  /** @internal */
+  elements = new ElementRegistry();
+
+  private launched: ChildProcess | null = null;
+
+  /** @param opts - Initial driver options, as passed by the Appium server */
+  constructor(opts: InitialOpts = {} as InitialOpts) {
+    super(opts);
+    this.desiredCapConstraints = structuredClone(LINUX_CONSTRAINTS);
+    this.locatorStrategies = ['xpath', 'id', 'accessibility id', 'name', 'class name'];
+  }
+
+  /**
+   * Validates the capabilities, then launches (or attaches to) the app and waits for its accessibility tree.
+   *
+   * @param w3cCapabilities - The W3C capabilities of the new session
+   * @returns The session id and the processed capabilities
+   * @throws {errors.SessionNotCreatedError} If the AT-SPI bus is unreachable or the app does not show up
+   */
+  override async createSession(
+    w3cCapabilities: W3CLinuxDriverCaps,
+  ): Promise<DefaultCreateSessionResult<LinuxConstraints>> {
+    const [sessionId, caps] = await super.createSession(w3cCapabilities);
+    this.caps = caps as LinuxDriverCaps;
+    // oxlint-disable-next-line no-self-assign -- narrows this.opts' type for the rest of the method
+    this.opts = this.opts as LinuxDriverOpts;
+    try {
+      await this.startSession();
+    } catch (e) {
+      await this.deleteSession();
+      throw e;
+    }
+    return [sessionId, caps];
+  }
+
+  /** Terminates the launched app (unless `skipAppKill` is set), closes the AT-SPI connection and clears the state */
+  override async deleteSession(): Promise<void> {
+    const proc = this.launched;
+    if (proc && !this.opts?.skipAppKill) {
+      try {
+        await terminateApp(proc);
+      } catch (e) {
+        this.log.warn(`Cannot terminate the application: ${(e as Error).message}`);
+      }
+    }
+    this.atspi?.close();
+    this.resetState();
+    await super.deleteSession();
+  }
+
+  /**
+   * Narrows the nullable session state for the commands.
+   *
+   * @returns The AT-SPI connection and the root accessible of the app
+   * @throws {errors.NoSuchDriverError} If there is no active session
+   */
+  requireApp(): {atspi: AtspiConnection; appRef: ObjectRef} {
+    if (!this.atspi || !this.appRef) {
+      throw new errors.NoSuchDriverError('There is no active session');
+    }
+    return {atspi: this.atspi, appRef: this.appRef};
+  }
+
+  /** @returns Applications that are registered with the AT-SPI registry */
+  async listApplications(): Promise<AppInfo[]> {
+    return await listApplications(this.requireApp().atspi.a11y);
+  }
+
+  private async startSession(): Promise<void> {
+    const {appPath, processId} = this.opts as LinuxDriverOpts;
+    if (!appPath && !processId) {
+      throw new errors.InvalidArgumentError(`Either 'appium:appPath' or 'appium:processId' must be provided`);
+    }
+    if (appPath && processId) {
+      throw new errors.InvalidArgumentError(`'appium:appPath' and 'appium:processId' are mutually exclusive`);
+    }
+    const timeoutMs = (this.opts.launchTimeout as number | undefined) ?? DEFAULT_LAUNCH_TIMEOUT_MS;
+
+    try {
+      this.atspi = await connectAtspi();
+    } catch (e) {
+      throw new errors.SessionNotCreatedError((e as Error).message);
+    }
+    // Toolkits that check the flag at startup (Qt, Chromium) must see it before the app starts
+    await enableAccessibility(this.atspi.session);
+
+    let pid = processId as number | undefined;
+    if (appPath) {
+      this.log.info(`Launching '${appPath}'`);
+      this.launched = launchApp({
+        command: appPath,
+        args: (this.opts.arguments as string[] | undefined) ?? [],
+        env: (this.opts.environment as Record<string, string> | undefined) ?? {},
+      });
+      await new Promise<void>((resolve, reject) => {
+        this.launched?.once('spawn', resolve);
+        this.launched?.once('error', (e) =>
+          reject(new errors.SessionNotCreatedError(`Cannot start '${appPath}': ${e.message}`)),
+        );
+      });
+      pid = this.launched.pid;
+    }
+    try {
+      this.appInfo = await waitForApplication(this.atspi.a11y, pid as number, timeoutMs);
+    } catch (e) {
+      throw new errors.SessionNotCreatedError((e as Error).message);
+    }
+    this.appRef = this.appInfo.ref;
+    const nodeCount = await waitForStableTree(this.atspi.a11y, this.appRef, timeoutMs);
+    this.log.info(`Attached to '${this.appInfo.name}' (pid ${pid}); its accessibility tree has ${nodeCount} nodes`);
+  }
+
+  private resetState(): void {
+    this.atspi = null;
+    this.appRef = null;
+    this.appInfo = null;
+    this.launched = null;
+    this.elements.clear();
+  }
+}
+
+Object.assign(LinuxDriver.prototype, {
+  // applications
+  linuxListApplications,
+  // element
+  click,
+  clear,
+  setValue,
+  getText,
+  getName,
+  getAttribute,
+  getElementRect,
+  elementDisplayed,
+  elementEnabled,
+  elementSelected,
+  // execute
+  execute,
+  // find
+  findElOrEls,
+  // source
+  getPageSource,
+});
