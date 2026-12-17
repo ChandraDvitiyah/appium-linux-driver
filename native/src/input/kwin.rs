@@ -18,10 +18,14 @@ use wayland_client::protocol::wl_seat::{self, Capability, WlSeat};
 use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum};
 use wayland_protocols::xdg::xdg_output::zv1::client::zxdg_output_manager_v1::ZxdgOutputManagerV1;
 use wayland_protocols::xdg::xdg_output::zv1::client::zxdg_output_v1::{self, ZxdgOutputV1};
-use wayland_protocols_plasma::fake_input::client::org_kde_kwin_fake_input::OrgKdeKwinFakeInput;
 
+use zbus::blocking::connection::Builder as BusBuilder;
+use zbus::blocking::Proxy as BusProxy;
+
+use super::fake_input::org_kde_kwin_fake_input::OrgKdeKwinFakeInput;
+use super::keymap::{keysym_of, Keymap};
 use super::keys::layout_of_keymap;
-use super::{ensure_inside, wait_readable, Backend, BackendError};
+use super::{ensure_inside, wait_readable, Backend, BackendError, Keysyms, Unicode};
 
 const CLIENT_NAME: &str = "appium-linux-helper";
 const MAX_KEYMAP_BYTES: usize = 1 << 20;
@@ -34,6 +38,13 @@ const POINTER_SETTLE: Duration = Duration::from_millis(150);
 const ROUNDTRIP_TIMEOUT: Duration = Duration::from_secs(5);
 /// The key requests that are queued before the compositor has to confirm them
 const BATCH: u32 = 64;
+/// The version of the interface that has `keyboard_keysym` (KWin 6.5)
+const KEYSYM_VERSION: u32 = 6;
+/// The first KWin that gives a keysym without a key a scratch key: the 6.6 beta, which is tagged 6.5.90; 6.5.0 to
+/// 6.5.6 only type the keysyms that a key has
+const SCRATCH_KEYS_FROM: (u32, u32, u32) = (6, 5, 90);
+/// How long the KWin version may take to read; the D-Bus setup has no timeout of its own
+const VERSION_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// The logical position and size of an output; the parts arrive in separate events
 #[derive(Default, Clone, Copy)]
@@ -56,6 +67,7 @@ struct State {
     xdg_manager: Option<ZxdgOutputManagerV1>,
     keyboard: Option<WlKeyboard>,
     layout: Option<String>,
+    keymap: Option<Keymap>,
     /// Set when the compositor has answered the last `wl_display.sync`
     synced: bool,
 }
@@ -105,6 +117,8 @@ pub struct Kwin {
     last_position: Option<(f64, f64)>,
     /// Requests sent since the compositor last confirmed
     pending: u32,
+    /// The version of KWin, if it could be read
+    version: Option<(u32, u32, u32)>,
 }
 
 /// Connects to the Wayland display of the session and binds KWin's fake input interface
@@ -114,8 +128,8 @@ pub fn connect() -> Result<Box<dyn Backend>, String> {
     let (globals, mut queue) = registry_queue_init::<State>(&connection)
         .map_err(|e| format!("cannot read the Wayland globals: {e}"))?;
     let qh = queue.handle();
-    // pointer_motion_absolute needs version 3 and keyboard_key version 4
-    let fake_input: OrgKdeKwinFakeInput = globals.bind(&qh, 4..=5, ()).map_err(|_| {
+    // pointer_motion_absolute needs version 3, keyboard_key version 4 and keyboard_keysym version 6
+    let fake_input: OrgKdeKwinFakeInput = globals.bind(&qh, 4..=6, ()).map_err(|_| {
         "org_kde_kwin_fake_input is not offered: the compositor is not KWin, or KWin does not permit this client \
          (set KWIN_WAYLAND_NO_PERMISSION_CHECKS=1 for it, or list the interface in the client's desktop file)"
             .to_string()
@@ -151,7 +165,60 @@ pub fn connect() -> Result<Box<dyn Backend>, String> {
         last_motion: None,
         last_position: None,
         pending: 0,
+        version: read_version_logged(),
     }))
+}
+
+fn read_version_logged() -> Option<(u32, u32, u32)> {
+    let version = read_kwin_version();
+    if version.is_none() {
+        eprintln!("cannot read the KWin version: characters beyond the layout are not typed");
+    }
+    version
+}
+
+/// Whether a keysym that a key has keeps the held modifiers. KWin 6.5 never reset them, 6.6.0 to 6.6.5 do, and 6.6.6
+/// and 6.7.0 or later keep them again (KDE bug 519690); the betas in between are not known to have the fix.
+fn keeps_modifiers(version: (u32, u32, u32)) -> bool {
+    !((6, 5, 90)..(6, 7, 0)).contains(&version) || ((6, 6, 6)..(6, 6, 90)).contains(&version)
+}
+
+/// Reads the version of KWin, within `VERSION_TIMEOUT`
+fn read_kwin_version() -> Option<(u32, u32, u32)> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    // A thread bounds the bus setup, which has no timeout; one that hangs is left behind
+    std::thread::spawn(move || {
+        let _ = sender.send(query_kwin_version());
+    });
+    receiver.recv_timeout(VERSION_TIMEOUT).ok().flatten()
+}
+
+/// Reads the version from KWin's support information; the Wayland interface has the same version in 6.5 and 6.6
+fn query_kwin_version() -> Option<(u32, u32, u32)> {
+    let bus = BusBuilder::session()
+        .ok()?
+        .method_timeout(ROUNDTRIP_TIMEOUT)
+        .build()
+        .ok()?;
+    let kwin = BusProxy::new(&bus, "org.kde.KWin", "/KWin", "org.kde.KWin").ok()?;
+    let info: String = kwin.call("supportInformation", &()).ok()?;
+    parse_version(&info)
+}
+
+/// The version in the support information of KWin, e.g. `KWin version: 6.6.7`
+fn parse_version(info: &str) -> Option<(u32, u32, u32)> {
+    let version = info
+        .lines()
+        .find_map(|line| line.strip_prefix("KWin version: "))?;
+    let mut numbers = version
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|part| !part.is_empty())
+        .map(|part| part.parse().ok());
+    Some((
+        numbers.next()??,
+        numbers.next()??,
+        numbers.next().flatten().unwrap_or(0),
+    ))
 }
 
 fn area(output: &OutputArea) -> Option<(i32, i32, i32, i32)> {
@@ -215,6 +282,11 @@ impl Kwin {
             self.confirm()?;
         }
         Ok(())
+    }
+
+    /// Whether a key of the layout types the keysym
+    fn has_key(&self, keysym: u32) -> bool {
+        self.state.keymap.as_ref().is_some_and(|m| m.has(keysym))
     }
 
     fn confirm(&mut self) -> Result<(), BackendError> {
@@ -285,6 +357,69 @@ impl Backend for Kwin {
             self.confirm()?;
         }
         Ok(())
+    }
+
+    fn get_keysyms(&self) -> Option<&dyn Keysyms> {
+        Some(self)
+    }
+
+    fn get_keysyms_mut(&mut self) -> Option<&mut dyn Keysyms> {
+        Some(self)
+    }
+}
+
+impl Keysyms for Kwin {
+    fn unicode(&self) -> Unicode {
+        if self.fake_input.version() < KEYSYM_VERSION {
+            Unicode::None
+        } else if self.version.is_some_and(|v| v >= SCRATCH_KEYS_FROM) {
+            Unicode::Any
+        } else {
+            // KWin 6.5 drops a keysym that no key has, and an unknown version may be that
+            Unicode::Layout
+        }
+    }
+
+    fn can_keysym(&self, c: char) -> bool {
+        let Some(keysym) = keysym_of(c) else {
+            return false;
+        };
+        match self.unicode() {
+            Unicode::None => false,
+            Unicode::Layout => self.has_key(keysym),
+            Unicode::Any => true,
+        }
+    }
+
+    fn layout_only_reason(&self) -> Option<String> {
+        Some(match self.version {
+            Some((major, minor, patch)) => {
+                format!("KWin {major}.{minor}.{patch} is older than 6.5.90")
+            }
+            None => "the KWin version could not be read".into(),
+        })
+    }
+
+    fn keysym_keeps_held(&self, c: char) -> bool {
+        self.version.is_some_and(keeps_modifiers) && keysym_of(c).is_some_and(|k| self.has_key(k))
+    }
+
+    /// KWin gives the keysyms their keys itself
+    fn prepare_keysyms(&mut self, _chars: &[char]) -> Result<(), BackendError> {
+        Ok(())
+    }
+
+    fn finish_keysyms(&mut self) -> Result<(), BackendError> {
+        Ok(())
+    }
+
+    /// KWin gives a character without a key a scratch key of its own, and releases it again
+    fn keysym(&mut self, c: char) -> Result<(), BackendError> {
+        let keysym = keysym_of(c)
+            .ok_or_else(|| BackendError::Invalid(format!("cannot type {c:?}: it has no keysym")))?;
+        // The release goes with the press: a keysym that is left down repeats
+        self.queue_request(|fake_input| fake_input.keyboard_keysym(keysym, PRESSED))?;
+        self.queue_request(|fake_input| fake_input.keyboard_keysym(keysym, RELEASED))
     }
 }
 
@@ -414,6 +549,7 @@ impl Dispatch<WlSeat, ()> for State {
                     }
                 }
                 state.layout = None;
+                state.keymap = None;
             }
             _ => {}
         }
@@ -435,21 +571,50 @@ impl Dispatch<WlKeyboard, ()> for State {
             size,
         } = event
         {
-            state.layout = read_layout(fd, size);
+            let text = read_keymap(fd, size);
+            state.layout = text.as_deref().and_then(layout_of_keymap);
+            state.keymap = text.map(Keymap::parse);
         }
     }
 }
 
-fn read_layout(fd: OwnedFd, size: u32) -> Option<String> {
+fn read_keymap(fd: OwnedFd, size: u32) -> Option<String> {
     let file = File::from(fd);
     let mut bytes = vec![0; (size as usize).min(MAX_KEYMAP_BYTES)];
     let read = file.read_at(&mut bytes, 0).ok()?;
-    layout_of_keymap(&String::from_utf8_lossy(&bytes[..read]))
+    Some(String::from_utf8_lossy(&bytes[..read]).into_owned())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_the_version_of_kwin() {
+        let info = "Version\n=======\nKWin version: 6.6.7\nQt Version: 6.10.2\n";
+        assert_eq!(parse_version(info), Some((6, 6, 7)));
+        assert_eq!(parse_version("KWin version: 6.7.91"), Some((6, 7, 91)));
+        assert_eq!(parse_version("KWin version: 6.8"), Some((6, 8, 0)));
+        assert_eq!(parse_version("Qt Version: 6.10.2"), None);
+    }
+
+    #[test]
+    fn knows_the_kwin_versions_that_keep_held_modifiers() {
+        for (version, keeps) in [
+            ((6, 5, 6), true),
+            ((6, 5, 90), false),
+            ((6, 6, 0), false),
+            ((6, 6, 5), false),
+            ((6, 6, 6), true),
+            ((6, 6, 7), true),
+            ((6, 6, 90), false),
+            ((6, 7, 0), true),
+            ((6, 7, 6), true),
+            ((6, 8, 0), true),
+        ] {
+            assert_eq!(keeps_modifiers(version), keeps, "{version:?}");
+        }
+    }
 
     #[test]
     fn waits_only_for_the_rest_of_the_settle_time() {
