@@ -1,8 +1,11 @@
 //! Window geometry: reads and changes the position, size and state of the windows through the compositor.
-//! Wayland gives clients no such API, so each compositor has its own channel: KWin scripting. Mutter has none.
+//! Wayland gives clients no such API, so each compositor has its own channel: KWin scripting, and for Mutter an
+//! extension of GNOME Shell that the driver ships.
 
 #[cfg(target_os = "linux")]
 mod kwin;
+#[cfg(target_os = "linux")]
+mod mutter;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -10,6 +13,38 @@ use std::time::{Duration, Instant};
 
 /// How long a failed connection is not tried again
 const RETRY_AFTER: Duration = Duration::from_secs(5);
+
+/// How long one call to a service on the session bus may take. A request of a backend makes several calls, and has to
+/// end well within the 30 s that the driver allows.
+#[cfg(target_os = "linux")]
+const BUS_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Connects to the session bus and looks for the owner of a service
+///
+/// @returns The connection and the unique name of the owner, or `None` if nobody owns the name
+#[cfg(target_os = "linux")]
+fn connect_to_service(name: &str) -> Result<Option<(zbus::blocking::Connection, String)>, String> {
+    use zbus::blocking::connection::Builder;
+    use zbus::blocking::{Connection, Proxy};
+
+    let bus: Connection = Builder::session()
+        .and_then(|builder| builder.method_timeout(BUS_TIMEOUT).build())
+        .map_err(|e| format!("cannot connect to the session bus: {e}"))?;
+    let ask = |e: zbus::Error| format!("cannot ask the session bus: {e}");
+    let dbus = Proxy::new(
+        &bus,
+        "org.freedesktop.DBus",
+        "/org/freedesktop/DBus",
+        "org.freedesktop.DBus",
+    )
+    .map_err(ask)?;
+    let running: bool = dbus.call("NameHasOwner", &(name,)).map_err(ask)?;
+    if !running {
+        return Ok(None);
+    }
+    let owner: String = dbus.call("GetNameOwner", &(name,)).map_err(ask)?;
+    Ok(Some((bus, owner)))
+}
 
 /// A position and size in logical pixels of the compositor space
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,6 +120,13 @@ pub struct Settling {
     /// The time after which the wait ends whatever the window does, e.g. one that keeps resizing itself
     pub limit: Duration,
 }
+
+/// How long to wait for the clients to follow a change
+const SETTLING: Settling = Settling {
+    quiet: Duration::from_millis(250),
+    idle: Duration::from_millis(750),
+    limit: Duration::from_secs(3),
+};
 
 /// Whether the window shows everything that the change asks for
 fn is_applied(change: &Change, window: &Window) -> bool {
@@ -261,11 +303,12 @@ fn validate(change: &Change) -> Result<(), WindowError> {
 
 #[cfg(target_os = "linux")]
 fn connect_to_compositor() -> Result<Box<dyn Backend>, String> {
-    kwin::connect().map_err(|e| {
-        format!(
-            "no way to read or move windows was found. KDE (KWin): {e}. \
-             GNOME's Mutter has no window API for other clients"
-        )
+    kwin::connect().or_else(|kwin| {
+        mutter::connect().map_err(|mutter| {
+            format!(
+                "no way to read or move windows was found. KDE (KWin): {kwin}. GNOME (Mutter): {mutter}"
+            )
+        })
     })
 }
 
