@@ -1,3 +1,6 @@
+import path from 'node:path';
+
+import {fs} from 'appium/support.js';
 import dbus from 'dbus-native';
 import type {MessageBus} from 'dbus-native';
 
@@ -64,6 +67,15 @@ export interface AtspiConnection {
   close(): void;
 }
 
+/** The session bus address: the environment, else the standard per-user socket that systemd creates */
+async function sessionBusAddress(): Promise<string | null> {
+  if (process.env.DBUS_SESSION_BUS_ADDRESS) {
+    return process.env.DBUS_SESSION_BUS_ADDRESS;
+  }
+  const socket = process.env.XDG_RUNTIME_DIR ? path.join(process.env.XDG_RUNTIME_DIR, 'bus') : null;
+  return socket && (await fs.exists(socket)) ? `unix:path=${socket}` : null;
+}
+
 /**
  * Connects to the session bus, asks it for the AT-SPI bus address and connects to that bus.
  *
@@ -71,14 +83,14 @@ export interface AtspiConnection {
  * @throws {Error} If there is no session bus or at-spi2-core is not running
  */
 export async function connectAtspi(timeoutMs?: number): Promise<AtspiConnection> {
-  if (!process.env.DBUS_SESSION_BUS_ADDRESS) {
+  const busAddress = await sessionBusAddress();
+  if (!busAddress) {
     throw new Error(
-      'DBUS_SESSION_BUS_ADDRESS is not set. Start Appium inside the desktop session (or under `dbus-run-session`) ' +
-        'of the user that owns the apps to automate.',
+      'DBUS_SESSION_BUS_ADDRESS is not set and there is no $XDG_RUNTIME_DIR/bus. Start Appium inside the desktop ' +
+        'session (or under `dbus-run-session`) of the user that owns the apps to automate.',
     );
   }
-  const sessionBus = dbus.sessionBus();
-  const session = new DbusNativeTransport(sessionBus, timeoutMs);
+  const session = new DbusNativeTransport(dbus.sessionBus({busAddress}), timeoutMs);
   let address: string;
   try {
     address = await session.call<string>(A11Y_BUS_NAME, '/org/a11y/bus', 'org.a11y.Bus', 'GetAddress');
@@ -90,10 +102,13 @@ export async function connectAtspi(timeoutMs?: number): Promise<AtspiConnection>
       {cause: e},
     );
   }
-  const a11y = new DbusNativeTransport(
-    dbus.createClient({busAddress: address, authMethods: ['EXTERNAL'], direction: 'initiator'}),
-    timeoutMs,
-  );
+  let a11y: DbusNativeTransport;
+  try {
+    a11y = new DbusNativeTransport(dbus.createClient({busAddress: address, authMethods: ['EXTERNAL']}), timeoutMs);
+  } catch (e) {
+    session.close();
+    throw e;
+  }
   return {a11y, session, close: () => (a11y.close(), session.close())};
 }
 
@@ -104,11 +119,23 @@ export async function connectAtspi(timeoutMs?: number): Promise<AtspiConnection>
  * @param session - The session bus transport
  */
 export async function enableAccessibility(session: AtspiTransport): Promise<void> {
-  await session.call(A11Y_BUS_NAME, '/org/a11y/bus', 'org.freedesktop.DBus.Properties', 'Set', 'ssv', [
-    'org.a11y.Status',
-    'IsEnabled',
-    ['b', true],
-  ]);
+  const props = 'org.freedesktop.DBus.Properties';
+  try {
+    // Setting the flag also persists toolkit-accessibility in the user's settings, so leave it alone if it is on
+    const enabled = unwrapVariant(
+      await session.call(A11Y_BUS_NAME, '/org/a11y/bus', props, 'Get', 'ss', ['org.a11y.Status', 'IsEnabled']),
+    );
+    if (enabled === true) {
+      return;
+    }
+    await session.call(A11Y_BUS_NAME, '/org/a11y/bus', props, 'Set', 'ssv', [
+      'org.a11y.Status',
+      'IsEnabled',
+      ['b', true],
+    ]);
+  } catch {
+    // Not fatal: toolkits that expose accessibility by default work without the flag
+  }
 }
 
 /** Process id that owns the given unique bus name on the AT-SPI bus */
@@ -124,10 +151,21 @@ export async function getBusPid(a11y: AtspiTransport, busName: string): Promise<
 }
 
 class DbusNativeTransport implements AtspiTransport {
+  private failure: Error | null = null;
+  private readonly inFlight = new Set<(e: Error) => void>();
+
   constructor(
     private readonly bus: MessageBus,
     private readonly timeoutMs: number = DEFAULT_CALL_TIMEOUT_MS,
-  ) {}
+  ) {
+    // dbus-native emits connection errors without a default handler, which would crash the Appium server
+    bus.connection.on('error', (e: Error) => {
+      this.failure = e;
+      for (const reject of this.inFlight) {
+        reject(e);
+      }
+    });
+  }
 
   call<T = unknown>(
     dest: string,
@@ -137,15 +175,25 @@ class DbusNativeTransport implements AtspiTransport {
     signature?: string,
     body?: unknown[],
   ): Promise<T> {
+    if (this.failure) {
+      return Promise.reject(new Error(`The D-Bus connection failed: ${this.failure.message}`));
+    }
     return new Promise<T>((resolve, reject) => {
       // Some toolkits never answer a call (seen with Chromium's AT-SPI Cache)
-      const timer = setTimeout(
-        () => reject(new Error(`No reply within ${this.timeoutMs}ms to ${iface}.${member} on ${dest}${path}`)),
-        this.timeoutMs,
-      );
+      const timer = setTimeout(() => {
+        this.inFlight.delete(fail);
+        reject(new Error(`No reply within ${this.timeoutMs}ms to ${iface}.${member} on ${dest}${path}`));
+      }, this.timeoutMs);
+      const fail = (e: Error) => {
+        clearTimeout(timer);
+        this.inFlight.delete(fail);
+        reject(new Error(`The D-Bus connection failed: ${e.message}`));
+      };
+      this.inFlight.add(fail);
       // oxlint-disable-next-line promise/prefer-await-to-callbacks -- dbus-native only offers callbacks
       this.bus.invoke({destination: dest, path, interface: iface, member, signature, body}, (err, result) => {
         clearTimeout(timer);
+        this.inFlight.delete(fail);
         if (err) {
           reject(err);
         } else {
