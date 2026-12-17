@@ -26,18 +26,15 @@ export function getPrebuiltHelperPath(platform: string = process.platform, arch:
 }
 
 /**
- * Looks the helper up: explicit path, `APPIUM_LINUX_HELPER`, the cargo build of this checkout (the install
- * script makes one when the prebuilt binary does not run), then the prebuilt binary of this platform.
+ * Looks the helper up: `APPIUM_LINUX_HELPER`, the release build of this package (the install script or the doctor
+ * makes one when the prebuilt binary does not run), then the prebuilt binary of this platform.
  *
- * @param explicit - A path given by the user, e.g. through `appium:helperPath`
  * @returns The first existing candidate, or null if the helper is not installed
  */
-export function resolveHelperPath(explicit?: string): string | null {
+export function resolveHelperPath(): string | null {
   const candidates = [
-    explicit,
     process.env.APPIUM_LINUX_HELPER,
     path.join(getModuleRoot(), 'native', 'target', 'release', HELPER_BINARY),
-    path.join(getModuleRoot(), 'native', 'target', 'debug', HELPER_BINARY),
     getPrebuiltHelperPath(),
   ];
   const found = candidates.find((c): c is string => !!c && existsSync(c));
@@ -117,10 +114,17 @@ export class HelperClient {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         reject(new Error(`The helper did not answer '${method}' within ${REQUEST_TIMEOUT_MS}ms`));
+        // A stuck helper may still press keys later and holds up every request behind it
+        this.kill();
       }, REQUEST_TIMEOUT_MS);
       this.pending.set(id, {resolve: resolve as (v: unknown) => void, reject, timer});
       this.proc.stdin.write(`${JSON.stringify(message)}\n`);
     });
+  }
+
+  /** Whether the process is alive, so that requests can be sent */
+  get running(): boolean {
+    return !this.closed;
   }
 
   /** @returns The helper version and the protocol version it speaks */
@@ -149,6 +153,12 @@ export class HelperClient {
     } finally {
       clearTimeout(timer);
     }
+  }
+
+  private kill(): void {
+    this.closed = true;
+    this.proc.kill('SIGKILL');
+    this.failAll(new Error('The helper was stopped because it did not answer in time'));
   }
 
   private onLine(line: string): void {

@@ -13,6 +13,7 @@ import {BaseDriver, errors} from 'appium/driver.js';
 
 import {AtspiSession, SUPPORTED_STRATEGIES, WindowGoneError, launchApp, terminateApp} from './atspi/index.js';
 import type {AppInfo, ObjectRef} from './atspi/index.js';
+import {performActions, releaseActions} from './commands/actions.js';
 import {linuxListApplications} from './commands/applications.js';
 import {
   clear,
@@ -34,6 +35,7 @@ import {DEFAULT_LAUNCH_TIMEOUT_MS, LINUX_CONSTRAINTS} from './constraints.js';
 import type {LinuxConstraints} from './constraints.js';
 import {ElementRegistry} from './element-registry.js';
 import {executeMethodMap} from './execute-method-map.js';
+import {HelperManager, createHelperLauncher} from './helper/index.js';
 
 type LinuxDriverOpts = DriverOpts<LinuxConstraints>;
 type LinuxDriverCaps = DriverCaps<LinuxConstraints>;
@@ -55,6 +57,8 @@ export class LinuxDriver
   currentWindowRef: ObjectRef | null = null;
   /** @internal */
   elements = new ElementRegistry();
+  /** @internal The native helper, started by the first command that needs it; tests may set a stand-in */
+  helper = new HelperManager(createHelperLauncher(() => this.log));
 
   private appInfo: AppInfo | null = null;
   private launched: ChildProcess | null = null;
@@ -103,6 +107,7 @@ export class LinuxDriver
         this.log.warn(`Cannot terminate the application: ${(e as Error).message}`);
       }
     }
+    await this.helper.stop();
     this.atspi?.close();
     this.resetState();
     await super.deleteSession();
@@ -206,6 +211,9 @@ export class LinuxDriver
 }
 
 Object.assign(LinuxDriver.prototype, {
+  // actions
+  performActions,
+  releaseActions,
   // applications
   linuxListApplications,
   // element

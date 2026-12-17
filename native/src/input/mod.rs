@@ -61,6 +61,78 @@ pub struct Input {
     connect: Connector,
     failure: Option<(Instant, String)>,
     retry_after: Duration,
+    keys: KeyState,
+}
+
+/// The keys that `input.key` holds, so that `input.release` can let them go
+#[derive(Default)]
+struct KeyState {
+    held: Vec<u32>,
+    /// Keys whose Shift was pressed for them, not by the caller
+    auto_shift: Vec<u32>,
+}
+
+impl KeyState {
+    /// Returns whether the key changed its state: a release of a key that is not held, and a repeated press, do
+    /// nothing, as W3C wants
+    fn press(
+        &mut self,
+        backend: &mut dyn Backend,
+        code: u32,
+        down: bool,
+    ) -> Result<bool, BackendError> {
+        if self.held.contains(&code) == down {
+            return Ok(false);
+        }
+        backend.key(code, down)?;
+        self.held.retain(|&c| c != code);
+        if down {
+            self.held.push(code);
+        }
+        Ok(true)
+    }
+
+    fn press_char(
+        &mut self,
+        backend: &mut dyn Backend,
+        c: char,
+        down: bool,
+    ) -> Result<bool, BackendError> {
+        let (code, shift) = keys::key_for_char(c).ok_or_else(|| {
+            BackendError::Invalid(format!(
+                "cannot press {c:?}: only characters of the US keyboard layout are supported"
+            ))
+        })?;
+        ensure_us_layout(backend)?;
+        if self.held.contains(&code) == down {
+            return Ok(false);
+        }
+        if down {
+            if shift && !self.held.contains(&keys::KEY_LEFTSHIFT) {
+                self.press(backend, keys::KEY_LEFTSHIFT, true)?;
+                self.auto_shift.push(code);
+            }
+            return self.press(backend, code, true);
+        }
+        self.press(backend, code, false)?;
+        if let Some(index) = self.auto_shift.iter().position(|&k| k == code) {
+            self.auto_shift.remove(index);
+            self.press(backend, keys::KEY_LEFTSHIFT, false)?;
+        }
+        Ok(true)
+    }
+
+    /// Releases every held key, the last pressed first; reports the first failure after trying all
+    fn release_all(&mut self, backend: &mut dyn Backend) -> Result<(), BackendError> {
+        let mut first_error = None;
+        for code in std::mem::take(&mut self.held).into_iter().rev() {
+            if let Err(e) = backend.key(code, false) {
+                first_error.get_or_insert(e);
+            }
+        }
+        self.auto_shift.clear();
+        first_error.map_or(Ok(()), Err)
+    }
 }
 
 #[derive(Deserialize)]
@@ -81,7 +153,10 @@ struct ButtonParams {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct KeyParams {
-    code: u32,
+    /// A Linux evdev key code; exactly one of `code` and `char` is given
+    code: Option<u32>,
+    /// A character of the US layout; Shift is pressed with it when it needs it
+    char: Option<String>,
     down: bool,
 }
 
@@ -102,13 +177,14 @@ impl Input {
             connect,
             failure: None,
             retry_after,
+            keys: KeyState::default(),
         }
     }
 
     /// Runs an `input.*` method
     pub fn call(&mut self, method: &str, params: &Value) -> Result<Value, InputError> {
         match method {
-            "input.info" => self.run(|backend| {
+            "input.info" => self.run(|backend, _| {
                 let (x, y, width, height) = backend.region();
                 Ok(json!({
                     "backend": backend.name(),
@@ -121,23 +197,49 @@ impl Input {
                 if !(p.x.is_finite() && p.y.is_finite()) {
                     return Err(InputError::InvalidParams("x and y must be finite".into()));
                 }
-                self.run(|backend| backend.pointer_move(p.x, p.y).map(|()| json!({})))
+                self.run(|backend, _| backend.pointer_move(p.x, p.y).map(|()| json!({})))
             }
             "input.button" => {
                 let p: ButtonParams = parse(params)?;
                 let code = *BUTTONS.get(p.button as usize).ok_or_else(|| {
                     InputError::InvalidParams(format!("unknown button {}; use 0 to 4", p.button))
                 })?;
-                self.run(|backend| backend.button(code, p.down).map(|()| json!({})))
+                self.run(|backend, _| backend.button(code, p.down).map(|()| json!({})))
             }
             "input.key" => {
                 let p: KeyParams = parse(params)?;
-                self.run(|backend| backend.key(p.code, p.down).map(|()| json!({})))
+                let mut chars = p.char.iter().flat_map(|c| c.chars());
+                let key = match (p.code, chars.next(), chars.next()) {
+                    (Some(code), None, _) => Key::Code(code),
+                    (None, Some(c), None) => Key::Char(c),
+                    _ => {
+                        return Err(InputError::InvalidParams(
+                            "give either code or a single char".into(),
+                        ))
+                    }
+                };
+                self.run(|backend, keys| {
+                    match key {
+                        Key::Code(code) => keys.press(backend, code, p.down),
+                        Key::Char(c) => keys.press_char(backend, c, p.down),
+                    }
+                    .map(|changed| json!({ "changed": changed }))
+                })
+            }
+            "input.release" => {
+                // Nothing to release without a connection or held keys, so do not connect for it
+                if self.backend.is_none() || self.keys.held.is_empty() {
+                    return Ok(json!({}));
+                }
+                self.run(|backend, keys| keys.release_all(backend).map(|()| json!({})))
             }
             "input.type" => {
                 let p: TypeParams = parse(params)?;
                 let keys = keys_of(&p.text)?;
-                self.run(|backend| type_keys(backend, &keys).map(|()| json!({})))
+                self.run(|backend, state| {
+                    let shift_held = state.held.contains(&keys::KEY_LEFTSHIFT);
+                    type_keys(backend, &keys, shift_held).map(|()| json!({}))
+                })
             }
             other => Err(InputError::MethodNotFound(format!(
                 "method '{other}' is not implemented"
@@ -148,10 +250,11 @@ impl Input {
     /// Runs an operation on the backend; a lost connection is dropped, so that the next call connects again
     fn run<T>(
         &mut self,
-        op: impl FnOnce(&mut dyn Backend) -> Result<T, BackendError>,
+        op: impl FnOnce(&mut dyn Backend, &mut KeyState) -> Result<T, BackendError>,
     ) -> Result<T, InputError> {
-        let backend = self.backend()?;
-        let result = op(backend.as_mut());
+        self.backend()?;
+        let backend = self.backend.as_mut().expect("connected above");
+        let result = op(backend.as_mut(), &mut self.keys);
         // Flush after a failure too, so that the releases queued by the cleanup are sent
         let flushed = backend.flush();
         result
@@ -159,6 +262,7 @@ impl Input {
             .map_err(|e| {
                 if matches!(e, BackendError::Lost(_)) {
                     self.backend = None;
+                    self.keys = KeyState::default();
                 }
                 e.into()
             })
@@ -242,15 +346,31 @@ fn keys_of(text: &str) -> Result<Vec<(u32, bool)>, InputError> {
         .collect()
 }
 
-fn type_keys(backend: &mut dyn Backend, keys: &[(u32, bool)]) -> Result<(), BackendError> {
-    if let Some(layout) = backend.layout().filter(|l| l != US_LAYOUT) {
-        return Err(BackendError::Invalid(format!(
-            "the keyboard layout is '{layout}' and input.type supports only 'us'; send key codes with input.key"
-        )));
+/// What `input.key` presses
+enum Key {
+    Code(u32),
+    Char(char),
+}
+
+fn ensure_us_layout(backend: &dyn Backend) -> Result<(), BackendError> {
+    match backend.layout().filter(|l| l != US_LAYOUT) {
+        Some(layout) => Err(BackendError::Invalid(format!(
+            "the keyboard layout is '{layout}' and characters are supported only on 'us'; send key codes with input.key"
+        ))),
+        None => Ok(()),
     }
+}
+
+/// Types the keys; a Shift that the caller holds is left alone, so a text can follow a held modifier
+fn type_keys(
+    backend: &mut dyn Backend,
+    keys: &[(u32, bool)],
+    shift_held: bool,
+) -> Result<(), BackendError> {
+    ensure_us_layout(backend)?;
     for &(code, shift) in keys {
         let mut down = Vec::new();
-        if let Err(e) = tap(backend, code, shift, &mut down) {
+        if let Err(e) = tap(backend, code, shift && !shift_held, &mut down) {
             // Do not leave Shift or the key held for the input that follows
             for held in down {
                 let _ = backend.key(held, false);
@@ -312,8 +432,23 @@ fn connect_to_compositor() -> Result<Box<dyn Backend>, String> {
 /// Waits until the socket has data; false if the time is up
 #[cfg(target_os = "linux")]
 fn wait_readable(fd: std::os::fd::BorrowedFd<'_>, timeout: Duration) -> Result<bool, String> {
-    use rustix::event::{poll, PollFd, PollFlags, Timespec};
-    let mut fds = [PollFd::new(&fd, PollFlags::IN)];
+    wait_for(fd, rustix::event::PollFlags::IN, timeout)
+}
+
+/// Waits until the socket accepts data; false if the time is up
+#[cfg(target_os = "linux")]
+fn wait_writable(fd: std::os::fd::BorrowedFd<'_>, timeout: Duration) -> Result<bool, String> {
+    wait_for(fd, rustix::event::PollFlags::OUT, timeout)
+}
+
+#[cfg(target_os = "linux")]
+fn wait_for(
+    fd: std::os::fd::BorrowedFd<'_>,
+    events: rustix::event::PollFlags,
+    timeout: Duration,
+) -> Result<bool, String> {
+    use rustix::event::{poll, PollFd, Timespec};
+    let mut fds = [PollFd::new(&fd, events)];
     let timeout = Timespec {
         tv_sec: timeout.as_secs() as _,
         tv_nsec: timeout.subsec_nanos() as _,
@@ -640,5 +775,158 @@ mod tests {
         assert_eq!(flushes.get(), 1);
         assert!(input.call("input.type", &json!({"text": "ab"})).is_err());
         assert_eq!(flushes.get(), 2);
+    }
+
+    #[test]
+    fn presses_a_character_with_shift_only_when_it_needs_it() {
+        let (mut input, log) = input();
+        let key = |input: &mut Input, c: &str, down: bool| {
+            assert!(input
+                .call("input.key", &json!({"char": c, "down": down}))
+                .is_ok());
+        };
+        key(&mut input, "a", true);
+        key(&mut input, "a", false);
+        key(&mut input, "A", true);
+        key(&mut input, "A", false);
+        assert_eq!(
+            *log.borrow(),
+            [
+                "key 30 true",
+                "key 30 false",
+                "key 42 true",
+                "key 30 true",
+                "key 30 false",
+                "key 42 false"
+            ]
+        );
+    }
+
+    #[test]
+    fn does_not_press_shift_again_when_the_caller_holds_it() {
+        let (mut input, log) = input();
+        for params in [
+            json!({"code": 42, "down": true}),
+            json!({"char": "A", "down": true}),
+            json!({"char": "A", "down": false}),
+        ] {
+            assert!(input.call("input.key", &params).is_ok());
+        }
+        assert_eq!(
+            *log.borrow(),
+            ["key 42 true", "key 30 true", "key 30 false"]
+        );
+    }
+
+    #[test]
+    fn releases_the_held_keys_in_reverse_order() {
+        let (mut input, log) = input();
+        for params in [
+            json!({"code": 29, "down": true}),
+            json!({"char": "a", "down": true}),
+        ] {
+            assert!(input.call("input.key", &params).is_ok());
+        }
+        assert!(input.call("input.release", &Value::Null).is_ok());
+        assert_eq!(
+            *log.borrow(),
+            ["key 29 true", "key 30 true", "key 30 false", "key 29 false"]
+        );
+        // Nothing is left to release
+        assert!(input.call("input.release", &Value::Null).is_ok());
+        assert_eq!(log.borrow().len(), 4);
+    }
+
+    #[test]
+    fn needs_exactly_one_of_code_and_char() {
+        let (mut input, log) = input();
+        for params in [
+            json!({"down": true}),
+            json!({"code": 30, "char": "a", "down": true}),
+            json!({"char": "ab", "down": true}),
+            json!({"char": "", "down": true}),
+            json!({"char": "é", "down": true}),
+        ] {
+            let result = input.call("input.key", &params);
+            assert!(
+                matches!(result, Err(InputError::InvalidParams(_))),
+                "{params}"
+            );
+        }
+        assert!(log.borrow().is_empty());
+    }
+
+    #[test]
+    fn ignores_a_release_of_a_key_that_is_not_held_and_a_repeated_press() {
+        let (mut input, log) = input();
+        for params in [
+            json!({"code": 30, "down": false}),
+            json!({"code": 30, "down": true}),
+            json!({"code": 30, "down": true}),
+            json!({"code": 42, "down": false}),
+            json!({"code": 30, "down": false}),
+            json!({"code": 30, "down": false}),
+        ] {
+            assert!(input.call("input.key", &params).is_ok());
+        }
+        assert_eq!(*log.borrow(), ["key 30 true", "key 30 false"]);
+    }
+
+    #[test]
+    fn does_not_connect_to_release_nothing() {
+        let (mut input, _, connects) = input_with(Behaviour::default());
+        assert!(input.call("input.release", &Value::Null).is_ok());
+        assert_eq!(connects.get(), 0);
+        // After a connection, with no key held, it still has nothing to do
+        assert!(input
+            .call("input.button", &json!({"button": 0, "down": true}))
+            .is_ok());
+        assert!(input.call("input.release", &Value::Null).is_ok());
+        assert_eq!(connects.get(), 1);
+    }
+
+    #[test]
+    fn types_with_the_shift_that_the_caller_holds() {
+        let (mut input, log) = input();
+        assert!(input
+            .call("input.key", &json!({"code": 42, "down": true}))
+            .is_ok());
+        assert!(input.call("input.type", &json!({"text": "aB"})).is_ok());
+        assert_eq!(
+            *log.borrow(),
+            [
+                "key 42 true",
+                "key 30 true",
+                "key 30 false",
+                "key 48 true",
+                "key 48 false"
+            ]
+        );
+    }
+
+    #[test]
+    fn reports_whether_a_key_changed() {
+        let (mut input, _) = input();
+        let changed = |input: &mut Input, params: Value| {
+            input.call("input.key", &params).ok().unwrap()["changed"]
+                .as_bool()
+                .unwrap()
+        };
+        assert!(changed(&mut input, json!({"char": "a", "down": true})));
+        assert!(!changed(&mut input, json!({"char": "a", "down": true})));
+        assert!(changed(&mut input, json!({"char": "a", "down": false})));
+        assert!(!changed(&mut input, json!({"code": 30, "down": false})));
+    }
+
+    #[test]
+    fn presses_no_shift_for_a_character_that_is_already_held() {
+        let (mut input, log) = input();
+        for params in [
+            json!({"char": "a", "down": true}),
+            json!({"char": "A", "down": true}),
+        ] {
+            assert!(input.call("input.key", &params).is_ok());
+        }
+        assert_eq!(*log.borrow(), ["key 30 true"]);
     }
 }

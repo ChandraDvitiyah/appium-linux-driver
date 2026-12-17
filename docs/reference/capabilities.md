@@ -39,9 +39,3 @@ Exactly one of `appium:appPath` and `appium:processId` is required.
 | `appium:clickSettleDelay` | `number` | `0` | Milliseconds to wait after a click. AT-SPI actions run asynchronously in the app, so the UI can lag behind (about 250 ms was measured for GNOME Calculator). Prefer explicit waits; use this to slow every click uniformly. |
 | `appium:searchAllWindows` | `boolean` | `false` | Keep searching all windows after `switchToWindow`. By default lookups and the page source are limited to the current window, plus its menus and popovers. |
 | `appium:skipAppKill` | `boolean` | `false` | Leave the launched app running when the session ends. |
-
-## Native Helper
-
-| Name | Type | Default | Description |
-| -- | -- | -- | -- |
-| `appium:helperPath` | `string` | Not specified | Path to the `appium-linux-helper` binary. Otherwise `$APPIUM_LINUX_HELPER`, the cargo build of this package (`native/target/{release,debug}`), then the prebuilt binary of the host (`prebuilds/<platform>-<arch>`). Reserved: the driver does not start the helper yet. |
