@@ -12,7 +12,6 @@ use reis::ei;
 use reis::event::{Connection, Device, DeviceCapability, EiEvent, EiEventConverter};
 use reis::handshake::{EiHandshaker, HandshakeResp};
 use reis::PendingRequestResult;
-use rustix::event::{poll, PollFd, PollFlags};
 use zbus::blocking::connection::Builder as BusBuilder;
 use zbus::blocking::{Connection as Bus, Proxy};
 use zbus::zvariant::{OwnedFd as DbusFd, OwnedObjectPath, Value};
@@ -21,8 +20,10 @@ use super::keys::layout_of_keymap;
 use super::{ensure_inside, Backend, BackendError};
 
 const DESTINATION: &str = "org.gnome.Mutter.RemoteDesktop";
-/// Bounds every step of the connection: the D-Bus calls, the handshake and the arrival of the devices
+/// Bounds the handshake and the arrival of the devices
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// Bounds each D-Bus call of the connection, so that the three of them stay within `CONNECT_TIMEOUT`
+const CALL_TIMEOUT: Duration = Duration::from_secs(3);
 const CLIENT_NAME: &str = "appium-linux-helper";
 const MAX_KEYMAP_BYTES: usize = 1 << 20;
 
@@ -61,7 +62,7 @@ pub struct Libei {
 pub fn connect() -> Result<Box<dyn Backend>, String> {
     let deadline = Instant::now() + CONNECT_TIMEOUT;
     let bus = BusBuilder::session()
-        .and_then(|builder| builder.method_timeout(CONNECT_TIMEOUT).build())
+        .and_then(|builder| builder.method_timeout(CALL_TIMEOUT).build())
         .map_err(|e| format!("no session bus: {e}"))?;
     let remote_desktop = Proxy::new(
         &bus,
@@ -112,7 +113,7 @@ fn handshake(ctx: &ei::Context, deadline: Instant) -> Result<HandshakeResp, Stri
     let mut handshaker = EiHandshaker::new(CLIENT_NAME, ei::handshake::ContextType::Sender);
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
-        if !wait_readable(ctx, left)? {
+        if !super::wait_readable(ctx.as_fd(), left)? {
             return Err("the EIS handshake timed out".into());
         }
         ctx.read()
@@ -137,29 +138,12 @@ fn handshake(ctx: &ei::Context, deadline: Instant) -> Result<HandshakeResp, Stri
     }
 }
 
-/// Waits until the socket has data; false if the time is up
-fn wait_readable(ctx: &ei::Context, timeout: Duration) -> Result<bool, String> {
-    let fd = ctx.as_fd();
-    let mut fds = [PollFd::new(&fd, PollFlags::IN)];
-    let timeout = rustix::event::Timespec {
-        tv_sec: timeout.as_secs() as _,
-        tv_nsec: timeout.subsec_nanos() as _,
-    };
-    loop {
-        match poll(&mut fds, Some(&timeout)) {
-            Ok(ready) => return Ok(ready > 0),
-            Err(rustix::io::Errno::INTR) => continue,
-            Err(e) => return Err(e.to_string()),
-        }
-    }
-}
-
 impl Libei {
     /// Handles the events that are available, waiting up to `timeout` for new ones if there are none buffered
     fn pump(&mut self, timeout: Duration) -> Result<(), String> {
         // The handshake may have read more than it needed, and that data never makes the socket readable again
         self.drain()?;
-        if wait_readable(&self.ctx, timeout)? {
+        if super::wait_readable(self.ctx.as_fd(), timeout)? {
             self.ctx
                 .read()
                 .map_err(|e| format!("the compositor closed the input connection: {e}"))?;
@@ -305,7 +289,7 @@ impl Backend for Libei {
         "libei"
     }
 
-    fn region(&self) -> (u32, u32, u32, u32) {
+    fn region(&self) -> (i32, i32, u32, u32) {
         let regions = self
             .find(DeviceCapability::PointerAbsolute)
             .map(|d| d.regions())
@@ -325,7 +309,13 @@ impl Backend for Libei {
                         y1.max(r.y.saturating_add(r.height)),
                     )
                 });
-        (x0, y0, x1.saturating_sub(x0), y1.saturating_sub(y0))
+        let signed = |v: u32| i32::try_from(v).unwrap_or(i32::MAX);
+        (
+            signed(x0),
+            signed(y0),
+            x1.saturating_sub(x0),
+            y1.saturating_sub(y0),
+        )
     }
 
     fn layout(&self) -> Option<String> {
