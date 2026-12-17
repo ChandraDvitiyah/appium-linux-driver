@@ -1,19 +1,7 @@
 import {errors} from 'appium/driver.js';
 
-import {
-  CoordType,
-  clickViaAction,
-  getCurrentValue,
-  getExtents,
-  getText as getAtspiText,
-  grabFocus,
-  isGoneError,
-  readNode,
-  setTextContents,
-  isEnabled,
-  getRoleTag,
-} from '../atspi/index.js';
-import type {Rect, ObjectRef, NodeInfo} from '../atspi/index.js';
+import {CoordType, isGoneError} from '../atspi/index.js';
+import type {Rect} from '../atspi/index.js';
 import type {LinuxDriver} from '../driver.js';
 
 declare module '../driver.js' {
@@ -31,8 +19,6 @@ declare module '../driver.js' {
   }
 }
 
-const BOOLEAN_ATTRIBUTES = ['showing', 'visible', 'focused', 'selected', 'checked', 'editable'];
-
 /**
  * Runs the click-like AT-SPI action of the element, then waits `clickSettleDelay` ms.
  *
@@ -42,7 +28,7 @@ const BOOLEAN_ATTRIBUTES = ['showing', 'visible', 'focused', 'selected', 'checke
 export async function click(this: LinuxDriver, elementId: string): Promise<void> {
   const {atspi} = this.requireApp();
   const ref = this.elements.resolve(elementId);
-  const done = await runGuarded(async () => await clickViaAction(atspi.a11y, ref));
+  const done = await runGuarded(async () => await atspi.clickViaAction(ref));
   const settleMs = (this.opts.clickSettleDelay as number | undefined) ?? 0;
   if (done !== null && settleMs > 0) {
     await new Promise((resolve) => setTimeout(resolve, settleMs));
@@ -64,7 +50,7 @@ export async function click(this: LinuxDriver, elementId: string): Promise<void>
 export async function setValue(this: LinuxDriver, text: string, elementId: string): Promise<void> {
   const {atspi} = this.requireApp();
   const ref = this.elements.resolve(elementId);
-  const current = await runGuarded(async () => await getAtspiText(atspi.a11y, ref).catch(rethrowIfGone(() => '')));
+  const current = await runGuarded(async () => await atspi.getText(ref).catch(rethrowIfGone(() => '')));
   await replaceText(this, elementId, current + text);
 }
 
@@ -84,11 +70,8 @@ export async function clear(this: LinuxDriver, elementId: string): Promise<void>
  */
 export async function getText(this: LinuxDriver, elementId: string): Promise<string> {
   const {atspi} = this.requireApp();
-  const {ref, info} = await load(this, elementId);
-  if (info.interfaces.includes('Text')) {
-    return await runGuarded(async () => await getAtspiText(atspi.a11y, ref));
-  }
-  return info.name;
+  const ref = this.elements.resolve(elementId);
+  return await runGuarded(async () => await atspi.readElementText(ref));
 }
 
 /**
@@ -96,7 +79,9 @@ export async function getText(this: LinuxDriver, elementId: string): Promise<str
  * @returns Its tag name: the role name as used in the page source
  */
 export async function getName(this: LinuxDriver, elementId: string): Promise<string> {
-  return getRoleTag((await load(this, elementId)).info.roleName);
+  const {atspi} = this.requireApp();
+  const ref = this.elements.resolve(elementId);
+  return await runGuarded(async () => await atspi.readElementTagName(ref));
 }
 
 /**
@@ -108,35 +93,8 @@ export async function getName(this: LinuxDriver, elementId: string): Promise<str
  */
 export async function getAttribute(this: LinuxDriver, name: string, elementId: string): Promise<string | null> {
   const {atspi} = this.requireApp();
-  const {ref, info} = await load(this, elementId);
-  switch (name) {
-    case 'name':
-      return info.name;
-    case 'description':
-      return info.description;
-    case 'role':
-      return info.roleName;
-    case 'id':
-    case 'accessibility-id':
-      return info.accessibleId;
-    case 'states':
-      return info.states.join(' ');
-    case 'interfaces':
-      return info.interfaces.join(' ');
-    case 'text':
-      return info.interfaces.includes('Text')
-        ? await runGuarded(async () => await getAtspiText(atspi.a11y, ref))
-        : null;
-    case 'value':
-      return info.interfaces.includes('Value')
-        ? String(await runGuarded(async () => await getCurrentValue(atspi.a11y, ref)))
-        : null;
-    case 'enabled':
-      return String(isEnabled(info.states));
-    default:
-      // Boolean state shortcuts: showing, visible, focused, selected, checked, editable, or any other state name
-      return info.states.includes(name) ? 'true' : BOOLEAN_ATTRIBUTES.includes(name) ? 'false' : null;
-  }
+  const ref = this.elements.resolve(elementId);
+  return await runGuarded(async () => await atspi.readElementAttribute(ref, name));
 }
 
 /**
@@ -147,7 +105,7 @@ export async function getAttribute(this: LinuxDriver, name: string, elementId: s
 export async function getElementRect(this: LinuxDriver, elementId: string): Promise<Rect> {
   const {atspi} = this.requireApp();
   const ref = this.elements.resolve(elementId);
-  return await runGuarded(async () => await getExtents(atspi.a11y, ref, CoordType.Window));
+  return await runGuarded(async () => await atspi.getExtents(ref, CoordType.Window));
 }
 
 /**
@@ -155,8 +113,9 @@ export async function getElementRect(this: LinuxDriver, elementId: string): Prom
  * @returns Whether the element is both showing and visible
  */
 export async function elementDisplayed(this: LinuxDriver, elementId: string): Promise<boolean> {
-  const {states} = (await load(this, elementId)).info;
-  return states.includes('showing') && states.includes('visible');
+  const {atspi} = this.requireApp();
+  const ref = this.elements.resolve(elementId);
+  return await runGuarded(async () => await atspi.isElementDisplayed(ref));
 }
 
 /**
@@ -164,8 +123,9 @@ export async function elementDisplayed(this: LinuxDriver, elementId: string): Pr
  * @returns Whether the element accepts input
  */
 export async function elementEnabled(this: LinuxDriver, elementId: string): Promise<boolean> {
-  const {states} = (await load(this, elementId)).info;
-  return isEnabled(states);
+  const {atspi} = this.requireApp();
+  const ref = this.elements.resolve(elementId);
+  return await runGuarded(async () => await atspi.isElementEnabled(ref));
 }
 
 /**
@@ -173,16 +133,17 @@ export async function elementEnabled(this: LinuxDriver, elementId: string): Prom
  * @returns Whether the element is selected or checked
  */
 export async function elementSelected(this: LinuxDriver, elementId: string): Promise<boolean> {
-  const {states} = (await load(this, elementId)).info;
-  return states.includes('selected') || states.includes('checked');
+  const {atspi} = this.requireApp();
+  const ref = this.elements.resolve(elementId);
+  return await runGuarded(async () => await atspi.isElementSelected(ref));
 }
 
 async function replaceText(driver: LinuxDriver, elementId: string, text: string): Promise<void> {
   const {atspi} = driver.requireApp();
   const ref = driver.elements.resolve(elementId);
   const ok = await runGuarded(async () => {
-    await grabFocus(atspi.a11y, ref).catch(rethrowIfGone(() => false));
-    return await setTextContents(atspi.a11y, ref, text).catch(rethrowIfGone(() => false));
+    await atspi.grabFocus(ref).catch(rethrowIfGone(() => false));
+    return await atspi.setTextContents(ref, text).catch(rethrowIfGone(() => false));
   });
   if (!ok) {
     throw new errors.NotImplementedError(
@@ -212,10 +173,4 @@ async function runGuarded<T>(op: () => Promise<T>): Promise<T> {
     }
     throw e;
   }
-}
-
-async function load(driver: LinuxDriver, elementId: string): Promise<{ref: ObjectRef; info: NodeInfo}> {
-  const {atspi} = driver.requireApp();
-  const ref = driver.elements.resolve(elementId);
-  return await runGuarded(async () => ({ref, info: await readNode(atspi.a11y, ref)}));
 }

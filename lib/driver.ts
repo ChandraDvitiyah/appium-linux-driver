@@ -11,19 +11,8 @@ import type {
 } from '@appium/types';
 import {BaseDriver, errors} from 'appium/driver.js';
 
-import {
-  launchApp,
-  listApplications,
-  terminateApp,
-  waitForApplication,
-  waitForStableTree,
-  walkWindowScope,
-  WindowGoneError,
-  connectAtspi,
-  enableAccessibility,
-  SUPPORTED_STRATEGIES,
-} from './atspi/index.js';
-import type {AppInfo, AtspiConnection, NodeFields, NodeInfo, ObjectRef} from './atspi/index.js';
+import {AtspiSession, SUPPORTED_STRATEGIES, WindowGoneError, launchApp, terminateApp} from './atspi/index.js';
+import type {AppInfo, ObjectRef} from './atspi/index.js';
 import {linuxListApplications} from './commands/applications.js';
 import {
   clear,
@@ -59,7 +48,7 @@ export class LinuxDriver
   static executeMethodMap = executeMethodMap;
 
   /** @internal Connection to the AT-SPI bus; set while a session is active */
-  atspi: AtspiConnection | null = null;
+  atspi: AtspiSession | null = null;
   /** @internal Root accessible of the automated application */
   appRef: ObjectRef | null = null;
   /** @internal Window selected with `setWindow`; null until then, which means all windows */
@@ -125,7 +114,7 @@ export class LinuxDriver
    * @returns The AT-SPI connection and the root accessible of the app
    * @throws {errors.NoSuchDriverError} If there is no active session
    */
-  requireApp(): {atspi: AtspiConnection; appRef: ObjectRef} {
+  requireApp(): {atspi: AtspiSession; appRef: ObjectRef} {
     if (!this.atspi || !this.appRef) {
       throw new errors.NoSuchDriverError('There is no active session');
     }
@@ -133,18 +122,14 @@ export class LinuxDriver
   }
 
   /**
-   * Reads the part of the tree that lookups and the page source work on: the current window (see `setWindow`)
-   * unless `searchAllWindows` is set, else the whole application.
+   * Runs `read` for the window that lookups and the page source are limited to: the current one (see `setWindow`)
+   * unless `searchAllWindows` is set, else null for the whole application.
    *
-   * @param fields - Which node data to read, everything by default
-   * @returns The application node with the scoped top-level objects as children
-   * @throws {errors.NoSuchWindowError} If the selected window was closed
+   * @throws {errors.NoSuchWindowError} If `read` finds that the selected window was closed
    */
-  async walkScope(fields?: NodeFields): Promise<NodeInfo> {
-    const {atspi, appRef} = this.requireApp();
-    const window = this.opts.searchAllWindows ? null : this.currentWindowRef;
+  async withSearchWindow<T>(read: (window: ObjectRef | null) => Promise<T>): Promise<T> {
     try {
-      return await walkWindowScope(atspi.a11y, appRef, window, {fields, onWarning: (m) => this.log.debug(m)});
+      return await read(this.opts.searchAllWindows ? null : this.currentWindowRef);
     } catch (e) {
       if (e instanceof WindowGoneError) {
         throw new errors.NoSuchWindowError('The current window was closed; switch to another one');
@@ -155,7 +140,7 @@ export class LinuxDriver
 
   /** @returns Applications that are registered with the AT-SPI registry */
   async listApplications(): Promise<AppInfo[]> {
-    return await listApplications(this.requireApp().atspi.a11y);
+    return await this.requireApp().atspi.listApplications();
   }
 
   private async startSession(): Promise<void> {
@@ -177,12 +162,12 @@ export class LinuxDriver
     const timeoutMs = (this.opts.launchTimeout as number | undefined) ?? DEFAULT_LAUNCH_TIMEOUT_MS;
 
     try {
-      this.atspi = await connectAtspi();
+      this.atspi = await AtspiSession.connect();
     } catch (e) {
       throw new errors.SessionNotCreatedError((e as Error).message);
     }
     // Toolkits that check the flag at startup (Qt, Chromium) must see it before the app starts
-    await enableAccessibility(this.atspi.session);
+    await this.atspi.enableAccessibility();
 
     let pid = processId as number | undefined;
     if (appPath) {
@@ -201,12 +186,12 @@ export class LinuxDriver
       pid = this.launched.pid;
     }
     try {
-      this.appInfo = await waitForApplication(this.atspi.a11y, pid as number, timeoutMs);
+      this.appInfo = await this.atspi.waitForApplication(pid as number, timeoutMs);
     } catch (e) {
       throw new errors.SessionNotCreatedError((e as Error).message);
     }
     this.appRef = this.appInfo.ref;
-    const nodeCount = await waitForStableTree(this.atspi.a11y, this.appRef, timeoutMs);
+    const nodeCount = await this.atspi.waitForStableTree(this.appRef, timeoutMs);
     this.log.info(`Attached to '${this.appInfo.name}' (pid ${pid}); its accessibility tree has ${nodeCount} nodes`);
   }
 

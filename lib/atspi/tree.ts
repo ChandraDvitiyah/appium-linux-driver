@@ -5,7 +5,7 @@ import {ALL_FIELDS} from './walker.js';
 import type {NodeFields, NodeInfo} from './walker.js';
 
 /** States that are exposed as `true`/`false` attributes for convenient XPath queries */
-const BOOLEAN_STATES = ['enabled', 'showing', 'visible', 'focused', 'selected', 'checked', 'editable'] as const;
+export const BOOLEAN_STATES = ['enabled', 'showing', 'visible', 'focused', 'selected', 'checked', 'editable'] as const;
 const PROP_ATTRIBUTES: readonly string[] = ['name', 'description', 'accessibility-id'];
 const STATE_ATTRIBUTES: readonly string[] = [...BOOLEAN_STATES, 'states'];
 
@@ -31,10 +31,21 @@ export function getFieldsForAttributes(attributes: ReadonlySet<string> | 'all'):
 export const isEnabled = (states: readonly string[]): boolean =>
   states.includes('enabled') || states.includes('sensitive');
 
+/** @returns Whether the named boolean state is on; GTK sets `sensitive` but not `enabled`, Qt sets both */
+export const isStateOn = (states: readonly string[], state: string): boolean =>
+  state === 'enabled' ? isEnabled(states) : states.includes(state);
+
+/** @returns The role name that the user's spelling stands for */
+export const resolveRoleName = (selector: string): string => LEGACY_ROLE_NAMES[selector] ?? selector;
+
 /** XML tag for an AT-SPI role name. `push button` becomes `push_button`, as in KDE's selenium-webdriver-at-spi */
 export function getRoleTag(role: string): string {
   return role.replace(/[^A-Za-z0-9_.-]+/g, '_').replace(/^([^A-Za-z_])/, '_$1');
 }
+
+/** @returns Whether the role name is the one the user typed: spelled as a role name, a legacy name or an XML tag */
+export const matchesRoleName = (roleName: string, selector: string): boolean =>
+  roleName === resolveRoleName(selector) || getRoleTag(roleName) === getRoleTag(resolveRoleName(selector));
 
 /** The XML form of an accessibility tree plus the way back to the accessible objects */
 export interface TreeDocument {
@@ -63,9 +74,7 @@ export function buildDocument(tree: NodeInfo): TreeDocument {
     }
     if (info.fields.states) {
       for (const state of BOOLEAN_STATES) {
-        // GTK sets `sensitive` but not `enabled`, Qt sets both
-        const on = state === 'enabled' ? isEnabled(info.states) : info.states.includes(state);
-        el.setAttribute(state, String(on));
+        el.setAttribute(state, String(isStateOn(info.states, state)));
       }
       el.setAttribute('states', info.states.join(' '));
     }
@@ -115,3 +124,12 @@ export function serializePretty(doc: Document): string {
 const stripInvalidXmlChars = (value: string): string =>
   // oxlint-disable-next-line no-control-regex -- the point is to match control characters
   value.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g, '');
+
+/**
+ * Toolkits disagree on the strings they send (Qt/ATK: `push button`), so the legacy ATK spellings are accepted
+ * wherever users type a role name.
+ */
+const LEGACY_ROLE_NAMES: Readonly<Record<string, string>> = {
+  'push button': 'button',
+  push_button: 'button',
+};
