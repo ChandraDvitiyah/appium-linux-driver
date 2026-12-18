@@ -5,6 +5,7 @@ import {MAX_ACTIONS, MAX_SOURCES, MAX_TOTAL_PAUSE_MS, readDuration} from './limi
 import type {PauseAction, Sequence} from './types.js';
 import {validateKeyAction} from './validate-key.js';
 import {ensureMouse, validatePointerAction} from './validate-pointer.js';
+import {validateWheelAction} from './validate-wheel.js';
 
 /** The rules of an input source: what its sequence may say, and how to check an action that is not a pause */
 interface SourceRules {
@@ -19,6 +20,7 @@ const SOURCES: Record<Sequence['type'], SourceRules> = {
     checkSequence: (sequence) => ensureMouse((sequence as {parameters?: unknown}).parameters),
     checkAction: validatePointerAction,
   },
+  wheel: {checkAction: validateWheelAction},
 };
 
 /**
@@ -27,8 +29,9 @@ const SOURCES: Record<Sequence['type'], SourceRules> = {
  * @param actions - The action sequences as the client sent them
  * @returns The sequences, with the defaults of pointer moves filled in
  * @throws {errors.InvalidArgumentError} If a sequence or an action is malformed, or there are too many or too long
- * @throws {errors.UnsupportedOperationError} If a sequence uses the wheel, a pointer that is not a mouse, or there
- *   is more than one pointer source
+ * @throws {errors.UnsupportedOperationError} If a sequence uses a pointer that is not a mouse, there is more than
+ *   one pointer source or more than one wheel source, or a move or scroll over time shares a tick with another action
+ *   that moves the pointer
  */
 export function validateSequences(actions: ActionSequence[]): Sequence[] {
   if (!Array.isArray(actions)) {
@@ -38,8 +41,10 @@ export function validateSequences(actions: ActionSequence[]): Sequence[] {
     throw new errors.InvalidArgumentError(`At most ${MAX_SOURCES} input sources are accepted, got ${actions.length}`);
   }
   const sequences = actions.map(validateSequence);
-  if (sequences.filter((s) => s.type === 'pointer').length > 1) {
-    throw new errors.UnsupportedOperationError('Only one mouse is supported, so one pointer input source');
+  for (const type of ['pointer', 'wheel'] as const) {
+    if (sequences.filter((s) => s.type === type).length > 1) {
+      throw new errors.UnsupportedOperationError(`Only one mouse is supported, so one ${type} input source`);
+    }
   }
   const count = sequences.reduce((sum, s) => sum + s.actions.length, 0);
   if (count > MAX_ACTIONS) {
@@ -53,6 +58,7 @@ export function validateSequences(actions: ActionSequence[]): Sequence[] {
   if (totalMs > MAX_TOTAL_PAUSE_MS) {
     throw new errors.InvalidArgumentError(`The pauses add up to ${totalMs} ms, more than ${MAX_TOTAL_PAUSE_MS} ms`);
   }
+  checkMouseOverlap(sequences);
   return sequences;
 }
 
@@ -61,7 +67,26 @@ export function getDuration(action: Sequence['actions'][number] | undefined): nu
   if (action?.type === 'pause') {
     return action.duration ?? 0;
   }
-  return action?.type === 'pointerMove' ? action.duration : 0;
+  return action?.type === 'pointerMove' || action?.type === 'scroll' ? action.duration : 0;
+}
+
+/**
+ * The pointer and the wheel are one mouse: a move or scroll over time in the same tick as another action that moves
+ * the pointer would drag it to and fro, and the wheel would turn under whichever window it is over at the time.
+ */
+function checkMouseOverlap(sequences: Sequence[]): void {
+  const ticks = Math.max(0, ...sequences.map((s) => s.actions.length));
+  for (let tick = 0; tick < ticks; tick++) {
+    const moving = sequences
+      .filter((s) => s.type === 'pointer' || s.type === 'wheel')
+      .map((s) => s.actions[tick])
+      .filter((a) => a?.type === 'pointerMove' || a?.type === 'scroll');
+    if (moving.length > 1 && moving.some((a) => getDuration(a) > 0)) {
+      throw new errors.UnsupportedOperationError(
+        'A pointer move or scroll over time cannot run in the same tick as another that moves the pointer',
+      );
+    }
+  }
 }
 
 function validateSequence(sequence: ActionSequence): Sequence {
@@ -69,9 +94,6 @@ function validateSequence(sequence: ActionSequence): Sequence {
     throw new errors.InvalidArgumentError('An action sequence must be an object');
   }
   const type = sequence.type as string;
-  if (type === 'wheel') {
-    throw new errors.UnsupportedOperationError(`The 'wheel' input source is not supported yet`);
-  }
   if (!Object.hasOwn(SOURCES, type)) {
     throw new errors.InvalidArgumentError(`Unknown input source type '${type}'`);
   }

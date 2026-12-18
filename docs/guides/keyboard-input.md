@@ -16,12 +16,11 @@ earlier `performActions` holds stays held. A special key that does not exist is 
 
 ## W3C Actions
 
-`performActions` runs `key`, `pointer` and `none` input sources: `keyDown`, `keyUp`, the mouse actions below and `pause`.
+`performActions` runs `key`, `pointer`, `wheel` and `none` input sources: `keyDown`, `keyUp`, the mouse and wheel actions below and `pause`.
 The actions of one tick of all sources run together, and a tick lasts as long as its longest pause or timed move. Held
 keys and buttons stay pressed until `releaseActions` or the end of the session; `releaseActions` also forgets where the pointer was. If a run fails, it ends at once (a move that takes time stops where it is), and the keys and buttons that
 it pressed are released; those of earlier calls stay held. A pause lasts at most 5 minutes, the pauses and moves of one
-call add up to at most 10 minutes, and a call has at most 10,000 actions in at most 32 input sources. The `wheel` source is rejected with
-`unsupported operation` for now.
+call add up to at most 10 minutes, and a call has at most 10,000 actions in at most 32 input sources.
 
 ### Mouse
 
@@ -30,7 +29,8 @@ and a call has one such source, since there is one mouse. `pointerDown` and `poi
 middle, right, back, forward; a higher number is `unsupported operation`); a press of a button that is down and a
 release of one that is up do nothing. `pointerMove` takes numbers `x` and `y` (fractions are passed on), an optional
 `duration` in milliseconds and an `origin`. A move over time goes in steps of about 16 ms, positioned by the elapsed
-time, so a slow compositor gets fewer steps and the move still ends on time:
+time, so a slow compositor gets fewer steps and the move still ends on time. The steps are whole pixels and a step that
+stays where the pointer is is not sent; the last one is the exact target:
 
 | `origin` | The move counts from |
 |--|--|
@@ -44,6 +44,21 @@ wrong position would click the wrong thing. Presses and releases do not need it.
 draws from the content area; a title bar that the application draws itself (a Qt window in a session without a
 server-side decoration, such as KWin without a decoration theme) is part of the window for KWin, and positions are off by its height. An element in a menu or popup has no window of its
 own for the compositor, so it is refused with `unsupported operation`.
+
+### Wheel
+
+A `wheel` source has `scroll` actions: `x` and `y` (numbers), `deltaX` and `deltaY` in pixels (positive to the right and
+down, at most 1,000,000 each), an optional `duration` in milliseconds and an `origin` that is `viewport` (default) or an
+element; `pointer` is `invalid argument` for a wheel. The pointer goes to the position first, in the way of a pointer
+move, because the compositor turns the wheel under the pointer, and it stays there. The deltas are sent as smooth
+(pixel) scrolling. A scroll over a duration goes in the steps of a pointer move, and the sum of the steps is the
+delta; a step below 1/256 px, which KWin would round away, is carried to the next, and a delta over 100,000 px
+on an axis is sent in several requests. How far the content moves for a delta is up to the toolkit and its settings: GTK 4 scrolls by what it is sent,
+others may scale it. A call has one wheel source, and the wheel needs the window origin like the pointer
+([Mouse](#mouse)). The pointer and the wheel are one mouse, so a move or scroll over time cannot share a tick with
+another action that moves the pointer (`unsupported operation`); a scroll over time can run next to a button press or a pause.
+
+`linux: scroll` ([Execute methods](../reference/execute-methods.md#linux-scroll)) does the same with one call.
 
 ## Security
 
