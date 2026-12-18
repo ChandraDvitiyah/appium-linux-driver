@@ -5,6 +5,9 @@ import Shell from 'gi://Shell';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
+Gio._promisify(Shell.Screenshot.prototype, 'screenshot', 'screenshot_finish');
+Gio._promisify(Shell.Screenshot.prototype, 'screenshot_area', 'screenshot_area_finish');
+
 export default class WindowsExtension extends Extension {
   enable() {
     this._sources = new Set();
@@ -73,6 +76,45 @@ export default class WindowsExtension extends Extension {
     return JSON.stringify({window: describe(window)});
   }
 
+  /** The screen, or the area of it if `width` is above 0, as PNG bytes; the shell's own service refuses other clients */
+  async ScreenshotAsync([x, y, width, height], invocation) {
+    await this._answer(invocation, async () => {
+      const [screenWidth, screenHeight] = global.display.get_size();
+      const whole = width <= 0 || height <= 0;
+      if (!whole && (x < 0 || y < 0 || x + width > screenWidth || y + height > screenHeight)) {
+        throw new Error(`the area ${width}x${height} at ${x},${y} is not inside the screen of ${screenWidth}x${screenHeight}`);
+      }
+      return await shoot(whole ? null : {x, y, width, height});
+    });
+  }
+
+  /** The part of the screen that the frame of the window covers, so what is above the window shows */
+  async ScreenshotWindowAsync([id], invocation) {
+    await this._answer(invocation, async () => {
+      const window = findWindow(id);
+      if (!window) {
+        throw new NoSuchWindow(`window ${id} no longer exists`);
+      }
+      const [screenWidth, screenHeight] = global.display.get_size();
+      const {x, y, width, height} = window.get_frame_rect();
+      const [left, top] = [Math.max(0, x), Math.max(0, y)];
+      const area = {x: left, y: top, width: Math.min(screenWidth, x + width) - left, height: Math.min(screenHeight, y + height) - top};
+      if (window.minimized || area.width <= 0 || area.height <= 0) {
+        throw new Error('the window is not on the screen');
+      }
+      return await shoot(area);
+    });
+  }
+
+  async _answer(invocation, take) {
+    try {
+      invocation.return_value(new GLib.Variant('(ay)', [await take()]));
+    } catch (e) {
+      const name = e instanceof NoSuchWindow ? 'NoSuchWindow' : 'Failed';
+      invocation.return_dbus_error(`io.appium.LinuxDriver.Error.${name}`, String(e?.message ?? e));
+    }
+  }
+
   /** The shell may take the focus back while a window is still coming up, so it is asked for a few times */
   _focusWhenReady(window, attempt = 0) {
     const gone = !window.get_compositor_private();
@@ -97,6 +139,15 @@ const INTERFACE = `
     <method name="List"><arg type="s" direction="out" name="windows"/></method>
     <method name="Get"><arg type="s" direction="in" name="id"/><arg type="s" direction="out" name="window"/></method>
     <method name="Update"><arg type="s" direction="in" name="change"/><arg type="s" direction="out" name="window"/></method>
+    <method name="ScreenshotWindow">
+      <arg type="s" direction="in" name="id"/>
+      <arg type="ay" direction="out" name="png"/>
+    </method>
+    <method name="Screenshot">
+      <arg type="i" direction="in" name="x"/><arg type="i" direction="in" name="y"/>
+      <arg type="i" direction="in" name="width"/><arg type="i" direction="in" name="height"/>
+      <arg type="ay" direction="out" name="png"/>
+    </method>
   </interface>
 </node>`;
 
@@ -129,6 +180,17 @@ function describe(w) {
     fullscreen: w.is_fullscreen(),
     maximized: w.is_maximized(),
   };
+}
+
+class NoSuchWindow extends Error {}
+
+/** @returns The screen, or the area of it, as the bytes of a PNG */
+async function shoot(area) {
+  const stream = Gio.MemoryOutputStream.new_resizable();
+  const screenshot = new Shell.Screenshot();
+  await (area ? screenshot.screenshot_area(area.x, area.y, area.width, area.height, stream) : screenshot.screenshot(false, stream));
+  stream.close(null);
+  return stream.steal_as_bytes().toArray();
 }
 
 /** @returns The window with the id, or undefined */

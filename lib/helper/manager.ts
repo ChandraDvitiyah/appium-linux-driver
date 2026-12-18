@@ -1,9 +1,11 @@
 import type {AppiumLogger} from '@appium/types';
 import {errors} from 'appium/driver.js';
 
+import {HelperCapture} from './capture.js';
+import type {ScreenshotTarget} from './capture.js';
 import {HelperClient, resolveHelperPath} from './client.js';
 import {HelperInput} from './input.js';
-import {INPUT_PROTOCOL, POINTER_PROTOCOL, SCROLL_PROTOCOL, WINDOW_PROTOCOL} from './protocol.js';
+import {CAPTURE_PROTOCOL, INPUT_PROTOCOL, POINTER_PROTOCOL, SCROLL_PROTOCOL, WINDOW_PROTOCOL} from './protocol.js';
 import type {HelperInfo} from './protocol.js';
 import {convertToDriverError} from './request.js';
 import type {HelperRequester} from './request.js';
@@ -121,6 +123,18 @@ export class HelperManager {
    */
   async updateWindow(id: string, change: WindowChange): Promise<CompositorWindow> {
     return await new HelperWindows(await this.acquire(WINDOW_PROTOCOL)).update(id, change);
+  }
+
+  /**
+   * Takes a screenshot; see `HelperCapture.screenshot`.
+   *
+   * @returns The picture as base64 of a PNG
+   * @throws {errors.UnsupportedOperationError} If the helper is not installed, too old, or the session has no capture channel
+   * @throws {errors.NoSuchWindowError} If the window of a window screenshot is gone
+   * @throws {errors.UnableToCaptureScreen} If the compositor failed to take it
+   */
+  async screenshot(target: ScreenshotTarget = {}): Promise<string> {
+    return await new HelperCapture(await this.acquire(CAPTURE_PROTOCOL)).screenshot(target);
   }
 
   /** Releases the keys and buttons that actions hold; does nothing if the helper is not running */

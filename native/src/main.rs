@@ -1,9 +1,11 @@
 //! Native helper of appium-linux-driver.
 //!
 //! Speaks newline-delimited JSON-RPC on stdin/stdout (see `lib/helper/protocol.ts`); logs go to stderr.
-//! Input injection (libei, KWin's `fake_input`) lives in `input` and window geometry (KWin scripting) in `window`;
-//! screen capture (PipeWire) is planned. Input and capture hand out file descriptors, which Node.js cannot receive.
+//! Input injection (libei, KWin's `fake_input`) lives in `input`, window geometry (KWin scripting) in `window` and
+//! screenshots in `capture`. Input and capture hand out file descriptors, which Node.js cannot receive.
 
+mod capture;
+mod compositor;
 mod input;
 mod window;
 
@@ -11,10 +13,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::io::{self, BufRead, Read, Write};
 
+use capture::{Capture, CaptureError};
 use input::{Input, InputError};
 use window::{WindowError, Windows};
 
-const PROTOCOL_VERSION: u32 = 5;
+const PROTOCOL_VERSION: u32 = 6;
 const ERROR_METHOD_NOT_FOUND: i32 = -32601;
 const ERROR_INVALID_PARAMS: i32 = -32602;
 const ERROR_INTERNAL: i32 = -32603;
@@ -47,69 +50,85 @@ struct Response {
     error: Option<RpcError>,
 }
 
-fn handle(input: &mut Input, windows: &mut Windows, req: &Request) -> Result<Value, RpcError> {
+/// The domains that answer requests, each with its own backend that is connected when a request needs it
+struct Domains {
+    input: Input,
+    windows: Windows,
+    capture: Capture,
+}
+
+impl Domains {
+    fn new() -> Self {
+        Self {
+            input: Input::new(),
+            windows: Windows::new(),
+            capture: Capture::new(),
+        }
+    }
+}
+
+fn rpc_error(code: i32, message: String) -> RpcError {
+    RpcError { code, message }
+}
+
+impl From<InputError> for RpcError {
+    fn from(e: InputError) -> Self {
+        match e {
+            InputError::Unavailable(m) => rpc_error(ERROR_UNAVAILABLE, m),
+            InputError::MethodNotFound(m) => rpc_error(ERROR_METHOD_NOT_FOUND, m),
+            InputError::InvalidParams(m) => rpc_error(ERROR_INVALID_PARAMS, m),
+            InputError::Failed(m) => rpc_error(ERROR_INTERNAL, m),
+        }
+    }
+}
+
+impl From<WindowError> for RpcError {
+    fn from(e: WindowError) -> Self {
+        match e {
+            WindowError::Unavailable(m) => rpc_error(ERROR_UNAVAILABLE, m),
+            WindowError::MethodNotFound(m) => rpc_error(ERROR_METHOD_NOT_FOUND, m),
+            WindowError::InvalidParams(m) => rpc_error(ERROR_INVALID_PARAMS, m),
+            WindowError::NotFound(m) => rpc_error(ERROR_NOT_FOUND, m),
+            WindowError::Failed(m) => rpc_error(ERROR_INTERNAL, m),
+        }
+    }
+}
+
+impl From<CaptureError> for RpcError {
+    fn from(e: CaptureError) -> Self {
+        match e {
+            CaptureError::Unavailable(m) => rpc_error(ERROR_UNAVAILABLE, m),
+            CaptureError::MethodNotFound(m) => rpc_error(ERROR_METHOD_NOT_FOUND, m),
+            CaptureError::InvalidParams(m) => rpc_error(ERROR_INVALID_PARAMS, m),
+            CaptureError::NotFound(m) => rpc_error(ERROR_NOT_FOUND, m),
+            CaptureError::Failed(m) | CaptureError::Disconnected(m) => rpc_error(ERROR_INTERNAL, m),
+        }
+    }
+}
+
+fn handle(domains: &mut Domains, req: &Request) -> Result<Value, RpcError> {
     match req.method.as_str() {
         "ping" => Ok(json!({ "pong": true })),
         "version" => {
             Ok(json!({ "version": env!("CARGO_PKG_VERSION"), "protocol": PROTOCOL_VERSION }))
         }
-        method if input::handles(method) => input.call(method, &req.params).map_err(|e| match e {
-            InputError::Unavailable(message) => RpcError {
-                code: ERROR_UNAVAILABLE,
-                message,
-            },
-            InputError::MethodNotFound(message) => RpcError {
-                code: ERROR_METHOD_NOT_FOUND,
-                message,
-            },
-            InputError::InvalidParams(message) => RpcError {
-                code: ERROR_INVALID_PARAMS,
-                message,
-            },
-            InputError::Failed(message) => RpcError {
-                code: ERROR_INTERNAL,
-                message,
-            },
-        }),
-        method if window::handles(method) => {
-            windows.call(method, &req.params).map_err(|e| match e {
-                WindowError::Unavailable(message) => RpcError {
-                    code: ERROR_UNAVAILABLE,
-                    message,
-                },
-                WindowError::MethodNotFound(message) => RpcError {
-                    code: ERROR_METHOD_NOT_FOUND,
-                    message,
-                },
-                WindowError::InvalidParams(message) => RpcError {
-                    code: ERROR_INVALID_PARAMS,
-                    message,
-                },
-                WindowError::NotFound(message) => RpcError {
-                    code: ERROR_NOT_FOUND,
-                    message,
-                },
-                WindowError::Failed(message) => RpcError {
-                    code: ERROR_INTERNAL,
-                    message,
-                },
-            })
-        }
-        // Reserved namespace: `capture.*` (PipeWire)
-        other => Err(RpcError {
-            code: ERROR_METHOD_NOT_FOUND,
-            message: format!("method '{other}' is not implemented"),
-        }),
+        method if input::handles(method) => Ok(domains.input.call(method, &req.params)?),
+        method if window::handles(method) => Ok(domains.windows.call(method, &req.params)?),
+        method if capture::handles(method) => Ok(domains.capture.call(method, &req.params)?),
+        other => Err(rpc_error(
+            ERROR_METHOD_NOT_FOUND,
+            format!("method '{other}' is not implemented"),
+        )),
     }
 }
 
 /// Processes one input line and returns the response line, if any
-fn process_line(input: &mut Input, windows: &mut Windows, line: &str) -> Option<String> {
+fn process_line(domains: &mut Domains, line: &str) -> Option<String> {
     if line.trim().is_empty() {
         return None;
     }
     let response = match serde_json::from_str::<Request>(line) {
-        Ok(req) => match handle(input, windows, &req) {
+        Ok(req) => match handle(domains, &req) {
             Ok(result) => Response {
                 id: req.id,
                 result: Some(result),
@@ -124,10 +143,7 @@ fn process_line(input: &mut Input, windows: &mut Windows, line: &str) -> Option<
         Err(e) => Response {
             id: 0,
             result: None,
-            error: Some(RpcError {
-                code: ERROR_PARSE,
-                message: format!("invalid request: {e}"),
-            }),
+            error: Some(rpc_error(ERROR_PARSE, format!("invalid request: {e}"))),
         },
     };
     Some(serde_json::to_string(&response).expect("responses are serializable"))
@@ -183,12 +199,11 @@ fn too_long_response() -> String {
 fn main() {
     let mut stdin = io::stdin().lock();
     let mut stdout = io::stdout().lock();
-    let mut input = Input::new();
-    let mut windows = Windows::new();
+    let mut domains = Domains::new();
     let mut buf = Vec::new();
     loop {
         let out = match read_line(&mut stdin, &mut buf) {
-            Ok(Line::Text(line)) => process_line(&mut input, &mut windows, &line),
+            Ok(Line::Text(line)) => process_line(&mut domains, &line),
             Ok(Line::TooLong) => Some(too_long_response()),
             Ok(Line::Eof) | Err(_) => break,
         };
@@ -208,10 +223,7 @@ mod tests {
     use super::*;
 
     fn run(line: &str) -> Value {
-        let mut input = Input::new();
-        let mut windows = Windows::new();
-        serde_json::from_str(&process_line(&mut input, &mut windows, line).expect("a response"))
-            .unwrap()
+        serde_json::from_str(&process_line(&mut Domains::new(), line).expect("a response")).unwrap()
     }
 
     #[test]
@@ -262,8 +274,22 @@ mod tests {
 
     #[test]
     fn rejects_unknown_methods() {
-        let v = run(r#"{"id":3,"method":"capture.screenshot"}"#);
+        let v = run(r#"{"id":3,"method":"nope"}"#);
         assert_eq!(v["error"]["code"], ERROR_METHOD_NOT_FOUND);
+    }
+
+    #[test]
+    fn reports_an_unknown_capture_method_as_not_found() {
+        let v = run(r#"{"id":7,"method":"capture.nope"}"#);
+        assert_eq!(v["error"]["code"], ERROR_METHOD_NOT_FOUND);
+    }
+
+    #[test]
+    fn reports_an_invalid_capture_area() {
+        let v = run(
+            r#"{"id":8,"method":"capture.screenshot","params":{"area":{"x":0,"y":0,"width":0,"height":5}}}"#,
+        );
+        assert_eq!(v["error"]["code"], ERROR_INVALID_PARAMS);
     }
 
     #[test]
@@ -274,6 +300,6 @@ mod tests {
 
     #[test]
     fn ignores_blank_lines() {
-        assert!(process_line(&mut Input::new(), &mut Windows::new(), "  ").is_none());
+        assert!(process_line(&mut Domains::new(), "  ").is_none());
     }
 }

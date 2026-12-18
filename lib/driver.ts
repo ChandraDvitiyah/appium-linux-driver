@@ -29,11 +29,13 @@ import {
 } from './commands/element.js';
 import {execute} from './commands/execute.js';
 import {findElOrEls} from './commands/find.js';
+import {getElementScreenshot, getScreenshot, linuxTakeWindowScreenshot} from './commands/screenshot.js';
 import {getPageSource} from './commands/source.js';
 import {
   fullScreenWindow,
   getElementCenterInWindow,
   getElementWindowOrigin,
+  getCompositorWindow,
   getWindowOrigin,
   getWindowHandle,
   getWindowHandles,
@@ -247,6 +249,10 @@ Object.assign(LinuxDriver.prototype, {
   execute,
   // find
   findElOrEls,
+  // screenshot
+  getScreenshot,
+  getElementScreenshot,
+  linuxTakeWindowScreenshot,
   // source
   getPageSource,
   // window
@@ -260,5 +266,6 @@ Object.assign(LinuxDriver.prototype, {
   fullScreenWindow,
   getElementCenterInWindow,
   getElementWindowOrigin,
+  getCompositorWindow,
   getWindowOrigin,
 });
