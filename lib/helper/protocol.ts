@@ -1,8 +1,9 @@
 /**
  * Newline-delimited JSON-RPC between the driver and the native helper (native/ in this repository).
- * One request or response per line on stdin/stdout; stderr carries the helper's logs.
+ * One request or response per line on stdin/stdout; stderr carries the helper's logs. A request starts with its
+ * `id` (`{"id":1,...`): the helper answers a line that is too long to parse with that id, so that it fails at once.
  */
-export const PROTOCOL_VERSION = 6;
+export const PROTOCOL_VERSION = 7;
 /** The first protocol with the `input.*` methods that the driver uses; an older helper does not type or press */
 export const INPUT_PROTOCOL = 2;
 /** The first protocol with the `window.*` methods */
@@ -13,6 +14,8 @@ export const POINTER_PROTOCOL = 4;
 export const SCROLL_PROTOCOL = 5;
 /** The first protocol with `capture.screenshot` */
 export const CAPTURE_PROTOCOL = 6;
+/** The first protocol with `clipboard.getText` and `clipboard.setText` */
+export const CLIPBOARD_PROTOCOL = 7;
 
 /** A request from the driver to the helper */
 export interface HelperRequest {

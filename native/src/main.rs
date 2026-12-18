@@ -2,9 +2,10 @@
 //!
 //! Speaks newline-delimited JSON-RPC on stdin/stdout (see `lib/helper/protocol.ts`); logs go to stderr.
 //! Input injection (libei, KWin's `fake_input`) lives in `input`, window geometry (KWin scripting) in `window` and
-//! screenshots in `capture`. Input and capture hand out file descriptors, which Node.js cannot receive.
+//! screenshots in `capture` and the clipboard in `clipboard`. Input and capture hand out file descriptors, which Node.js cannot receive.
 
 mod capture;
+mod clipboard;
 mod compositor;
 mod input;
 mod window;
@@ -14,10 +15,11 @@ use serde_json::{json, Value};
 use std::io::{self, BufRead, Read, Write};
 
 use capture::{Capture, CaptureError};
+use clipboard::{Clipboard, ClipboardError};
 use input::{Input, InputError};
 use window::{WindowError, Windows};
 
-const PROTOCOL_VERSION: u32 = 6;
+const PROTOCOL_VERSION: u32 = 7;
 const ERROR_METHOD_NOT_FOUND: i32 = -32601;
 const ERROR_INVALID_PARAMS: i32 = -32602;
 const ERROR_INTERNAL: i32 = -32603;
@@ -55,6 +57,7 @@ struct Domains {
     input: Input,
     windows: Windows,
     capture: Capture,
+    clipboard: Clipboard,
 }
 
 impl Domains {
@@ -63,6 +66,7 @@ impl Domains {
             input: Input::new(),
             windows: Windows::new(),
             capture: Capture::new(),
+            clipboard: Clipboard::new(),
         }
     }
 }
@@ -106,6 +110,19 @@ impl From<CaptureError> for RpcError {
     }
 }
 
+impl From<ClipboardError> for RpcError {
+    fn from(e: ClipboardError) -> Self {
+        match e {
+            ClipboardError::Unavailable(m) => rpc_error(ERROR_UNAVAILABLE, m),
+            ClipboardError::MethodNotFound(m) => rpc_error(ERROR_METHOD_NOT_FOUND, m),
+            ClipboardError::InvalidParams(m) => rpc_error(ERROR_INVALID_PARAMS, m),
+            ClipboardError::Failed(m) | ClipboardError::Disconnected(m) => {
+                rpc_error(ERROR_INTERNAL, m)
+            }
+        }
+    }
+}
+
 fn handle(domains: &mut Domains, req: &Request) -> Result<Value, RpcError> {
     match req.method.as_str() {
         "ping" => Ok(json!({ "pong": true })),
@@ -115,6 +132,7 @@ fn handle(domains: &mut Domains, req: &Request) -> Result<Value, RpcError> {
         method if input::handles(method) => Ok(domains.input.call(method, &req.params)?),
         method if window::handles(method) => Ok(domains.windows.call(method, &req.params)?),
         method if capture::handles(method) => Ok(domains.capture.call(method, &req.params)?),
+        method if clipboard::handles(method) => Ok(domains.clipboard.call(method, &req.params)?),
         other => Err(rpc_error(
             ERROR_METHOD_NOT_FOUND,
             format!("method '{other}' is not implemented"),
@@ -150,11 +168,12 @@ fn process_line(domains: &mut Domains, line: &str) -> Option<String> {
 }
 
 /// A request line longer than this is refused, so that a client cannot make the helper buffer without end
-const MAX_LINE_BYTES: u64 = 1 << 20;
+const MAX_LINE_BYTES: u64 = 8 << 20;
 
 enum Line {
     Text(String),
-    TooLong,
+    /// The id that the line starts with, 0 if it does not
+    TooLong(u64),
     Eof,
 }
 
@@ -169,6 +188,7 @@ fn read_line(reader: &mut impl BufRead, buf: &mut Vec<u8>) -> io::Result<Line> {
         return Ok(Line::Eof);
     }
     if buf.len() as u64 > MAX_LINE_BYTES && buf.last() != Some(&b'\n') {
+        let id = read_leading_id(buf);
         loop {
             buf.clear();
             let read = reader
@@ -179,14 +199,30 @@ fn read_line(reader: &mut impl BufRead, buf: &mut Vec<u8>) -> io::Result<Line> {
                 break;
             }
         }
-        return Ok(Line::TooLong);
+        return Ok(Line::TooLong(id));
     }
     Ok(Line::Text(String::from_utf8_lossy(buf).into_owned()))
 }
 
-fn too_long_response() -> String {
+/// The number of `{"id":<number>` at the start of a request line, which the driver writes first; 0 if there is none
+fn read_leading_id(line: &[u8]) -> u64 {
+    let digits = line
+        .strip_prefix(br#"{"id":"#)
+        .map(|rest| rest.iter().take_while(|b| b.is_ascii_digit()).count());
+    match digits {
+        Some(count @ 1..=19) => std::str::from_utf8(&line[6..6 + count])
+            .ok()
+            .and_then(|n| n.parse().ok())
+            .unwrap_or(0),
+        _ => 0,
+    }
+}
+
+/// The answer to a line that was too long to read. It carries the id of the request, so that the driver fails it at
+/// once instead of waiting for its timeout.
+fn too_long_response(id: u64) -> String {
     let response = Response {
-        id: 0,
+        id,
         result: None,
         error: Some(RpcError {
             code: ERROR_PARSE,
@@ -204,7 +240,7 @@ fn main() {
     loop {
         let out = match read_line(&mut stdin, &mut buf) {
             Ok(Line::Text(line)) => process_line(&mut domains, &line),
-            Ok(Line::TooLong) => Some(too_long_response()),
+            Ok(Line::TooLong(id)) => Some(too_long_response(id)),
             Ok(Line::Eof) | Err(_) => break,
         };
         if let Some(out) = out {
@@ -255,9 +291,30 @@ mod tests {
         let mut buf = Vec::new();
         let mut next = |reader: &mut io::Cursor<Vec<u8>>| read_line(reader, &mut buf).unwrap();
         assert!(matches!(next(&mut reader), Line::Text(t) if t == "first\n"));
-        assert!(matches!(next(&mut reader), Line::TooLong));
+        assert!(matches!(next(&mut reader), Line::TooLong(0)));
         assert!(matches!(next(&mut reader), Line::Text(t) if t == "second\n"));
         assert!(matches!(next(&mut reader), Line::Eof));
+    }
+
+    #[test]
+    fn answers_a_line_that_is_too_long_with_its_id() {
+        let long = "x".repeat(MAX_LINE_BYTES as usize + 10);
+        let data = format!("{{\"id\":42,\"method\":\"m\",\"params\":\"{long}\"}}\n");
+        let mut reader = io::Cursor::new(data.into_bytes());
+        let line = read_line(&mut reader, &mut Vec::new()).unwrap();
+        assert!(matches!(line, Line::TooLong(42)));
+        let v: Value = serde_json::from_str(&too_long_response(42)).unwrap();
+        assert_eq!(v["id"], 42);
+        assert_eq!(v["error"]["code"], ERROR_PARSE);
+    }
+
+    #[test]
+    fn reads_the_id_at_the_start_of_a_line() {
+        assert_eq!(read_leading_id(br#"{"id":7,"method":"x"}"#), 7);
+        assert_eq!(read_leading_id(br#"{"method":"x","id":7}"#), 0);
+        assert_eq!(read_leading_id(br#"{"id":-1}"#), 0);
+        assert_eq!(read_leading_id(br#"{"id":99999999999999999999}"#), 0);
+        assert_eq!(read_leading_id(b""), 0);
     }
 
     #[test]
@@ -289,6 +346,18 @@ mod tests {
         let v = run(
             r#"{"id":8,"method":"capture.screenshot","params":{"area":{"x":0,"y":0,"width":0,"height":5}}}"#,
         );
+        assert_eq!(v["error"]["code"], ERROR_INVALID_PARAMS);
+    }
+
+    #[test]
+    fn reports_an_unknown_clipboard_method_as_not_found() {
+        let v = run(r#"{"id":9,"method":"clipboard.nope"}"#);
+        assert_eq!(v["error"]["code"], ERROR_METHOD_NOT_FOUND);
+    }
+
+    #[test]
+    fn reports_a_clipboard_text_with_a_nul_as_invalid() {
+        let v = run(r#"{"id":10,"method":"clipboard.setText","params":{"text":"a\u0000b"}}"#);
         assert_eq!(v["error"]["code"], ERROR_INVALID_PARAMS);
     }
 

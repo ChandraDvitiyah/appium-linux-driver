@@ -2,6 +2,7 @@ import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import Meta from 'gi://Meta';
 import Shell from 'gi://Shell';
+import St from 'gi://St';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
@@ -11,6 +12,7 @@ Gio._promisify(Shell.Screenshot.prototype, 'screenshot_area', 'screenshot_area_f
 export default class WindowsExtension extends Extension {
   enable() {
     this._sources = new Set();
+    this._reads = new Set();
     this._dbus = Gio.DBusExportedObject.wrapJSObject(INTERFACE, this);
     this._dbus.export(Gio.DBus.session, OBJECT_PATH);
     this._owner = Gio.bus_own_name_on_connection(
@@ -35,6 +37,10 @@ export default class WindowsExtension extends Extension {
       GLib.source_remove(source);
     }
     this._sources = null;
+    for (const read of this._reads ?? []) {
+      read.cancel();
+    }
+    this._reads = null;
     if (this._owner) {
       Gio.bus_unown_name(this._owner);
       this._owner = null;
@@ -106,9 +112,64 @@ export default class WindowsExtension extends Extension {
     });
   }
 
-  async _answer(invocation, take) {
+  /** The text of the clipboard, empty if it holds none; the owner of the clipboard has to hand it over */
+  async GetClipboardTextAsync(_params, invocation) {
+    await this._answer(invocation, () => this._readClipboardText(), '(s)');
+  }
+
+  SetClipboardText(text) {
+    St.Clipboard.get_default().set_text(St.ClipboardType.CLIPBOARD, text);
+  }
+
+  /**
+   * @returns The text of the clipboard, `''` if it offers no text; rejects if the owner fails to hand it over. At most
+   *   one byte more than the limit is read, and a transfer that is too slow is cancelled, which closes its pipe.
+   */
+  _readClipboardText() {
+    const selection = global.display.get_selection();
+    const type = Meta.SelectionType.SELECTION_CLIPBOARD;
+    const offered = selection.get_mimetypes(type) ?? [];
+    const mimetype = TEXT_TYPES.find((t) => offered.includes(t));
+    if (!mimetype) {
+      return Promise.resolve('');
+    }
+    return new Promise((resolve, reject) => {
+      const stream = Gio.MemoryOutputStream.new_resizable();
+      const cancellable = new Gio.Cancellable();
+      let timedOut = false;
+      const timer = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, OWNER_TIMEOUT_SECONDS, () => {
+        timedOut = true;
+        this._sources?.delete(timer);
+        cancellable.cancel();
+        return GLib.SOURCE_REMOVE;
+      });
+      this._sources.add(timer);
+      this._reads.add(cancellable);
+      selection.transfer_async(type, mimetype, MAX_TEXT_BYTES + 1, stream, cancellable, (_selection, result) => {
+        this._reads?.delete(cancellable);
+        if (this._sources?.delete(timer)) {
+          GLib.source_remove(timer);
+        }
+        try {
+          selection.transfer_finish(result);
+          stream.close(null);
+        } catch (e) {
+          reject(new Error(timedOut ? 'the program that owns the clipboard did not hand it over in time' : `cannot read the clipboard: ${e.message}`));
+          return;
+        }
+        const bytes = stream.steal_as_bytes().toArray();
+        if (bytes.length > MAX_TEXT_BYTES) {
+          reject(new Error(`the clipboard holds more than ${MAX_TEXT_BYTES} bytes of text`));
+        } else {
+          resolve(new TextDecoder().decode(bytes));
+        }
+      });
+    });
+  }
+
+  async _answer(invocation, take, format = '(ay)') {
     try {
-      invocation.return_value(new GLib.Variant('(ay)', [await take()]));
+      invocation.return_value(new GLib.Variant(format, [await take()]));
     } catch (e) {
       const name = e instanceof NoSuchWindow ? 'NoSuchWindow' : 'Failed';
       invocation.return_dbus_error(`io.appium.LinuxDriver.Error.${name}`, String(e?.message ?? e));
@@ -148,6 +209,8 @@ const INTERFACE = `
       <arg type="i" direction="in" name="width"/><arg type="i" direction="in" name="height"/>
       <arg type="ay" direction="out" name="png"/>
     </method>
+    <method name="GetClipboardText"><arg type="s" direction="out" name="text"/></method>
+    <method name="SetClipboardText"><arg type="s" direction="in" name="text"/></method>
   </interface>
 </node>`;
 
@@ -183,6 +246,12 @@ function describe(w) {
 }
 
 class NoSuchWindow extends Error {}
+
+/** The text types that the clipboard is read as; the driver reads the same on KDE */
+const TEXT_TYPES = ['text/plain;charset=utf-8', 'UTF8_STRING', 'text/plain', 'STRING'];
+const MAX_TEXT_BYTES = 1 << 20;
+/** Less than the 10 s that the helper waits for an answer, so that no call stays open in the shell */
+const OWNER_TIMEOUT_SECONDS = 8;
 
 /** @returns The screen, or the area of it, as the bytes of a PNG */
 async function shoot(area) {

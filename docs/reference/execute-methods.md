@@ -23,6 +23,19 @@ Takes a screenshot of the current window with its decorations and returns it as 
 parameters. Needs the native helper and a window that the driver can tell from the others of the application, as the
 window commands do.
 
+## linux: setClipboard
+
+Sets the text of the clipboard. Needs the native helper. See [Clipboard](../guides/clipboard.md).
+
+| Parameter | Meaning |
+|--|--|
+| `content` | The text as base64 of UTF-8, at most 1 MiB once decoded. Required |
+
+## linux: getClipboard
+
+Returns the text of the clipboard as base64 of UTF-8, an empty string if it holds no text. Takes no parameters. Needs
+the native helper.
+
 ## linux: listApplications
 
 Lists the applications registered on the accessibility bus. Useful to see why attaching fails.
