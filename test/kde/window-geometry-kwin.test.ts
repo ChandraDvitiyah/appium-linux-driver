@@ -39,6 +39,13 @@ describe('window geometry on KWin', {timeout: 120_000}, () => {
     assert.deepEqual(actual, expected);
   };
 
+  // A maximized window leaves out what the desktop keeps for itself, such as a panel; a full screen window does not
+  const assertFillsWorkArea = (rect: {x: number; y: number; width: number; height: number}) => {
+    const inside =
+      rect.x >= 0 && rect.y >= 0 && rect.x + rect.width <= screen.width && rect.y + rect.height <= screen.height;
+    assert.ok(inside && rect.width * rect.height >= 0.85 * screen.width * screen.height, JSON.stringify(rect));
+  };
+
   before(async () => {
     const path = resolveHelperPath();
     assert.ok(path, 'build the helper first (npm run build:helper), or point APPIUM_LINUX_HELPER to a build');
@@ -80,7 +87,7 @@ describe('window geometry on KWin', {timeout: 120_000}, () => {
   });
 
   it('maximizes, fills the screen and returns to a given rect from either', async () => {
-    assert.deepEqual(await driver.maximizeWindow(), {x: 0, y: 0, ...screen});
+    assertFillsWorkArea(await driver.maximizeWindow());
     assert.deepEqual(await driver.fullScreenWindow(), {x: 0, y: 0, ...screen});
     assert.deepEqual(await driver.setWindowRect(200, 100, 420, 640), {x: 200, y: 100, width: 420, height: 640});
     await driver.maximizeWindow();
@@ -90,7 +97,7 @@ describe('window geometry on KWin', {timeout: 120_000}, () => {
   it('minimizes the window and brings it back by maximizing', async () => {
     const before = await driver.getWindowRect();
     assert.deepEqual(await driver.minimizeWindow(), before);
-    assert.deepEqual(await driver.maximizeWindow(), {x: 0, y: 0, ...screen});
+    assertFillsWorkArea(await driver.maximizeWindow());
   });
 
   it('refuses an empty size', async () => {

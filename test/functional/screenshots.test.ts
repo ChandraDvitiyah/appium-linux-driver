@@ -12,7 +12,6 @@ const CAPS = {
   'appium:automationName': 'Linux',
   'appium:appPath': TEST_APP,
 };
-const [SCREEN_WIDTH, SCREEN_HEIGHT] = (process.env.VIRTUAL_MONITOR ?? '1280x800').split('x').map(Number);
 
 /** Reads the size from the header of a PNG, and how many different byte values its pixels hold */
 function readPng(base64: string): {width: number; height: number; values: number} {
@@ -37,6 +36,12 @@ function readPng(base64: string): {width: number; height: number; values: number
 describe('screenshots on GNOME Shell', {timeout: TEST_TIMEOUT}, () => {
   let driver: Browser;
 
+  // A full screen window fills the screen, whatever its size
+  const readScreenSize = async () => {
+    const {width, height} = await driver.fullscreenWindow();
+    return {width, height};
+  };
+
   beforeEach(async () => {
     driver = await remote({hostname: HOST, port: PORT, capabilities: CAPS, logLevel: 'error'});
   });
@@ -46,8 +51,9 @@ describe('screenshots on GNOME Shell', {timeout: TEST_TIMEOUT}, () => {
   });
 
   it('takes the whole screen, with the application on it', async () => {
+    const screen = await readScreenSize();
     const png = readPng(await driver.takeScreenshot());
-    assert.deepEqual([png.width, png.height], [SCREEN_WIDTH, SCREEN_HEIGHT]);
+    assert.deepEqual([png.width, png.height], [screen.width, screen.height]);
     assert.ok(png.values > 16, `the picture has ${png.values} different values: is it blank?`);
   });
 
@@ -77,8 +83,9 @@ describe('screenshots on GNOME Shell', {timeout: TEST_TIMEOUT}, () => {
   });
 
   it('takes the part of a window that is on the screen', async () => {
-    const rect = await driver.setWindowRect(SCREEN_WIDTH - 200, 100, 500, 400);
+    const screen = await readScreenSize();
+    const rect = await driver.setWindowRect(screen.width - 200, 100, 500, 400);
     const png = readPng((await driver.executeScript('linux: windowScreenshot', [])) as string);
-    assert.deepEqual([png.width, png.height], [SCREEN_WIDTH - rect.x, rect.height]);
+    assert.deepEqual([png.width, png.height], [screen.width - rect.x, rect.height]);
   });
 });
