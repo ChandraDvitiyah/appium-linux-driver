@@ -39,6 +39,10 @@ pub struct Window {
     pub minimized: bool,
     pub fullscreen: bool,
     pub maximized: bool,
+    /// Whether the window has the keyboard focus in the compositor. `None` if it is not known: a GNOME Shell extension
+    /// that is older than the helper and still loaded (the shell loads it at login) does not say
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active: Option<bool>,
 }
 
 /// What `window.update` changes; a field that is `None` stays as it is
@@ -53,6 +57,8 @@ pub struct Change {
     pub maximized: Option<bool>,
     pub minimized: Option<bool>,
     pub fullscreen: Option<bool>,
+    /// Brings the window back if it is minimized and gives it the focus; only `true` is valid
+    pub activate: Option<bool>,
 }
 
 /// Why a `window.*` call failed
@@ -103,6 +109,7 @@ fn is_applied(change: &Change, window: &Window) -> bool {
         && change.maximized.is_none_or(|m| window.maximized == m)
         && change.minimized.is_none_or(|m| window.minimized == m)
         && change.fullscreen.is_none_or(|f| window.fullscreen == f)
+        && change.activate.is_none_or(|a| window.active == Some(a))
 }
 
 /// Follows the window until it shows the change. Wayland clients follow a change some time after the compositor
@@ -227,6 +234,16 @@ fn validate(change: &Change) -> Result<(), WindowError> {
             )));
         }
     }
+    if change.activate == Some(false) {
+        return Err(WindowError::InvalidParams(
+            "activate can only be true".into(),
+        ));
+    }
+    if change.activate == Some(true) && change.minimized == Some(true) {
+        return Err(WindowError::InvalidParams(
+            "a window cannot be activated and minimized at once".into(),
+        ));
+    }
     let unchanged = change
         == &Change {
             id: change.id.clone(),
@@ -295,6 +312,7 @@ mod tests {
             minimized: false,
             fullscreen: false,
             maximized: false,
+            active: Some(false),
         }
     }
 
@@ -329,6 +347,16 @@ mod tests {
             Err(WindowError::NotFound(_)) => "gone",
             Err(WindowError::Failed(_)) => "failed",
         }
+    }
+
+    #[test]
+    fn reads_a_window_of_an_extension_that_does_not_say_if_it_is_active() {
+        let json = r#"{"id":"{a}","pid":1,"title":"t","resourceClass":"c","desktopFile":"d",
+            "frame":{"x":0,"y":0,"width":1,"height":1},"client":{"x":0,"y":0,"width":1,"height":1},
+            "popup":false,"minimized":false,"fullscreen":false,"maximized":false}"#;
+        let window: Window = serde_json::from_str(json).unwrap();
+        assert_eq!(window.active, None);
+        assert!(!serde_json::to_string(&window).unwrap().contains("active"));
     }
 
     #[test]
@@ -477,6 +505,8 @@ mod tests {
             json!({"id": "{1}", "width": 0}),
             json!({"id": "{1}", "height": -5}),
             json!({"id": "{1}", "width": "wide"}),
+            json!({"id": "{1}", "activate": false}),
+            json!({"id": "{1}", "activate": true, "minimized": true}),
             json!({"id": "{1}", "bogus": 1}),
             json!({"x": 1}),
         ] {
@@ -487,6 +517,43 @@ mod tests {
             );
         }
         assert!(log.borrow().is_empty());
+    }
+
+    #[test]
+    fn accepts_a_change_that_only_activates() {
+        let log = Log::default();
+        let params = json!({"id": "{1}", "activate": true});
+        assert_eq!(code(windows(&log).call("window.update", &params)), "ok");
+        assert!(log.borrow()[0].contains("activate: Some(true)"));
+    }
+
+    #[test]
+    fn takes_an_activation_as_applied_once_the_window_is_active() {
+        let change = Change {
+            id: "{a}".into(),
+            activate: Some(true),
+            ..Change::default()
+        };
+        let mut shown = window("{a}");
+        assert!(!is_applied(&change, &shown));
+        shown.active = Some(true);
+        assert!(is_applied(&change, &shown));
+    }
+
+    #[test]
+    fn waits_for_the_window_to_become_active() {
+        let change = Change {
+            id: "{a}".into(),
+            activate: Some(true),
+            ..Change::default()
+        };
+        let first = window("{a}");
+        let mut active = first.clone();
+        active.active = Some(true);
+        let done = wait_until_applied(&change, first, &quick(), replay(vec![active]))
+            .ok()
+            .unwrap();
+        assert_eq!(done.active, Some(true));
     }
 
     #[test]

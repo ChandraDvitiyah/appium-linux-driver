@@ -16,6 +16,8 @@ export class FakeHelper {
   delayMs = 0;
   /** The windows that `window.list` returns and `window.update` changes, as the compositor would */
   windows: CompositorWindow[] = [];
+  /** Makes `window.update` with `activate` leave the window as it is, like a compositor that refuses the focus */
+  refusesActivation = false;
   /** The parameters of the `capture.screenshot` requests */
   readonly screenshots: Record<string, unknown>[] = [];
   /** The text that `clipboard.setText` sets and `clipboard.getText` returns */
@@ -69,6 +71,12 @@ export class FakeHelper {
         if (typeof params[key] === 'boolean') {
           window[key] = params[key];
         }
+      }
+      if (params.activate === true && !this.refusesActivation) {
+        for (const other of this.windows) {
+          other.active = other === window;
+        }
+        window.minimized = false;
       }
       return {window} as T;
     }

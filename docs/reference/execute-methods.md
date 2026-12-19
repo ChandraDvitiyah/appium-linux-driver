@@ -78,6 +78,107 @@ For example `[{"id": "DP-1", "rect": {"x": 0, "y": 0, "width": 2048, "height": 1
 "rect": {"x": 2048, "y": 0, "width": 1280, "height": 720}, "scale": 1.25, ...}]`, the first being `primary`. A smaller monitor leaves a gap in the bounding box that
 is on no monitor; a pointer move into it is refused.
 
+## Applications
+
+These commands change or query the [application under test](../guides/app-under-test.md). An app is named by
+`appPath` (an executable: an absolute path, or a name resolved through `PATH`) or by `processId`, never both.
+
+The windows that they report are named by the handles that `getWindowHandles` returns, so that the result goes
+straight into `switchToWindow` and the other [window commands](../guides/windows.md). The handles of an app are valid
+for these commands once it is the application under test; `linux: launchApp` and `linux: activateApp` make it so.
+
+## linux: launchApp
+
+Starts the app and makes it the application under test. If the app is already running, it is activated and used
+instead, and `arguments` and `environment` do not apply. The app that was under test before keeps running.
+
+| Parameter | Meaning |
+|--|--|
+| `appPath` | The executable to start. Required if `processId` is not set |
+| `processId` | A running process, or the parent of one, to attach to. Required if `appPath` is not set |
+| `arguments` | An array of command line arguments. Like [`appium:arguments`](capabilities.md#application) |
+| `environment` | An object of environment variables. Like [`appium:environment`](capabilities.md#application) |
+
+Fails if the app does not show up on the accessibility bus within `appium:launchTimeout`. A running app is
+activated where the compositor allows (see [`linux: activateApp`](#linux-activateapp)); if not, it is used as it is
+and the driver logs a warning.
+
+Returns `{windows}`: the handles of the windows of the app. No window is selected for an app that was not the application
+under test, so lookups cover all of them until `switchToWindow`. If the app already is the application under test, the
+selected window and the elements that were found stay.
+
+## linux: activateApp
+
+Brings a window of the app to the front with the keyboard focus, restoring it if it is minimized, and makes the app
+the application under test. Starts the app if it is not running and `appPath` names it. The application under test changes only if the
+activation worked; the current window is activated if the app is the application under test and one is selected,
+else the active or first one.
+
+The app is started only if `appPath` names it. A `processId` that is not on the accessibility bus (the process has exited, or it
+exposes no accessibility) fails at once with `invalid argument`.
+
+| Parameter | Meaning |
+|--|--|
+| `appPath`, `processId` | The app. Without both, the application under test |
+
+Wayland does not let a client take the focus, so this goes through the compositor, as the window commands do: KDE
+(KWin), or GNOME with the [extension](../guides/windows.md#gnome-shell-extension), and the [native helper](../getting-started/index.md)
+from protocol 9. Elsewhere it fails with `unsupported operation`, and so it does if the compositor does not give the
+window the focus.
+
+Returns `{windows}`: the handles of the windows of the app, as for [`linux: launchApp`](#linux-launchapp).
+
+## linux: terminateApp
+
+Terminates the app: its whole process group if the driver launched it, else the process that owns it. If it is the
+application under test, there is none afterwards.
+
+| Parameter | Meaning |
+|--|--|
+| `appPath`, `processId` | The app. Without both, the application under test |
+
+With `processId`, the process must be the app itself, or the leader of an app that the driver launched. The driver
+refuses (`invalid argument`) to terminate an app that is only a descendant of the process, such as a shell or a
+session manager that started several apps. The same goes for an application under test that a session found through
+such a process (`appium:processId` of a shell, say): name its own process to terminate it. Fails with `unsupported operation` if the process of the app is not known.
+
+Returns `{terminated, windows}`: whether the app was running (an app under test that has exited counts as not running),
+and the handles of the windows that it had, which went away with it; `windows` is empty if it was not running. Fails
+with `invalid argument` if `appPath` is not an executable file.
+
+## linux: queryAppState
+
+Tells whether the app runs and whether it has the focus, and lists its windows. An app counts as running if it is on
+the accessibility bus. An `appPath` that is no executable file is an app that does not run, so a test can wait for an
+app to be installed.
+
+| Parameter | Meaning |
+|--|--|
+| `appPath`, `processId` | The app. Without both, the application under test |
+
+Returns `{state, windows}`. `state` is a number, with the values of `XCUIApplicationState` that the Mac2 driver returns:
+
+| Value | Meaning |
+|--|--|
+| `1` | Not running |
+| `3` | Running, and none of its windows is active |
+| `4` | Running, and one of its windows is active |
+
+`windows` has an entry for each window, empty if the app is not running:
+
+| Field | Meaning |
+|--|--|
+| `handle` | The window handle |
+| `name` | The title |
+| `active` | Whether it is the active window, as the toolkit or the compositor reports it |
+| `minimized` | Whether it is minimized; the compositor's answer where there is one, else the toolkit's |
+| `maximized`, `fullscreen` | Only where the compositor tells, and the window can be told from the others of the app by its title; see [Windows](../guides/windows.md#window-size-and-position) |
+| `displayId` | The `id` of the monitor that shows most of the window, as [`linux: listDisplays`](#linux-listdisplays) has it. Present where `maximized` is; missing for a window that is on no monitor |
+
+The compositor is asked when it can be, so GTK 4 apps in a headless session, which do not report an active window
+themselves, still have the state `4` once they have the focus (for instance after
+[`linux: activateApp`](#linux-activateapp)).
+
 ## linux: listApplications
 
 Lists the applications registered on the accessibility bus. Useful to see why attaching fails.
