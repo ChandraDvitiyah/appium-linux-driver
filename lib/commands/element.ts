@@ -1,12 +1,18 @@
+import type {Element} from '@appium/types';
 import {errors} from 'appium/driver.js';
+import {util} from 'appium/support.js';
 
 import {CoordType, isGoneError} from '../atspi/index.js';
 import type {Rect} from '../atspi/index.js';
 import type {LinuxDriver} from '../driver.js';
 import {containsSpecialKeys} from '../helper/index.js';
 
+const FOCUSED_XPATH =
+  "//*[@focused='true' and not(.//*[@focused='true']) and (@role != 'table cell' or ancestor::*[@focused='true'])]";
+
 declare module '../driver.js' {
   interface LinuxDriver {
+    active(): Promise<Element>;
     click(elementId: string): Promise<void>;
     clear(elementId: string): Promise<void>;
     setValue(text: string, elementId: string): Promise<void>;
@@ -18,6 +24,35 @@ declare module '../driver.js' {
     elementEnabled(elementId: string): Promise<boolean>;
     elementSelected(elementId: string): Promise<boolean>;
   }
+}
+
+/**
+ * Looks in the current window, or in the whole application when `appium:searchAllWindows` is set. Only the innermost
+ * focused elements count, and a table cell does only if its table is focused too: Qt marks the current cell focused
+ * even when the focus is elsewhere. With several candidates, the first one in the active window wins, else the first.
+ *
+ * @returns The element that has the keyboard focus
+ * @throws {errors.NoSuchElementError} If nothing is focused
+ */
+export async function active(this: LinuxDriver): Promise<Element> {
+  const {atspi, appRef} = this.requireApp();
+  const lookUp = atspi.prepareLookup('xpath', FOCUSED_XPATH);
+  const candidates = await this.withSearchWindow(async (window) => await lookUp({appRef, window}));
+  if (candidates.length === 0) {
+    throw new errors.NoSuchElementError('No element has the keyboard focus');
+  }
+  let focused = candidates[0];
+  if (candidates.length > 1) {
+    focused = await runGuarded(async () => {
+      for (const candidate of candidates) {
+        if ((await atspi.findWindowOf(appRef, candidate))?.active) {
+          return candidate;
+        }
+      }
+      return candidates[0];
+    });
+  }
+  return util.wrapElement(this.elements.register(focused));
 }
 
 /**
