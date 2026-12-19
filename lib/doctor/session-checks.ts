@@ -21,7 +21,7 @@ const KWIN_ALL_FEATURES = 6;
 const KWIN_ANY_CHARACTER = [6, 5, 90];
 /** The first KWin whose `fake_input` takes a keysym (version 6), though it only types those of the layout */
 const KWIN_LAYOUT_CHARACTERS = [6, 5, 0];
-const INSTALL_EXTENSION = 'appium driver run linux install-gnome-extension';
+const CONFIGURE_GNOME = 'appium driver run linux configure-gnome-session';
 const CONFIGURE_KDE = 'appium driver run linux configure-kde-session';
 /** The first KWin that gives screenshots to every client and restricts input only for sandboxed ones: 6.8's betas */
 const KWIN_UNRESTRICTED = [6, 7, 90];
@@ -194,7 +194,12 @@ export class OptionalGnomeExtensionCheck extends OptionalSessionCheck {
 
   /** @returns What the user should do to make the check pass */
   async fix(): Promise<string> {
-    return `Run ${cliConsole.styleText('bold', INSTALL_EXTENSION)}, then log out and in again: GNOME Shell loads extensions only when it starts`;
+    return (
+      `Run ${cliConsole.styleText('bold', CONFIGURE_GNOME)}, then log out and in again: GNOME Shell loads extensions ` +
+      'only when it starts. It installs and enables the extension, with which any program on the session bus can read ' +
+      'and move windows, take screenshots and use the clipboard, and it switches off hot corners and animations too; ' +
+      `${cliConsole.styleText('bold', '-- --keep-settings')} leaves those alone`
+    );
   }
 
   /** @returns The directory of the first installation, the one of the user or a system-wide one; null if none */
@@ -230,7 +235,7 @@ export class OptionalGnomeSessionCheck extends OptionalSessionCheck {
     }
     const hint =
       corners === 'true' || animations === 'true'
-        ? '. For a session that nobody sits at, run `appium driver run linux configure-gnome-session`: a first click can be lost to the hot corner'
+        ? '. For a session that nobody sits at, run `appium driver run linux configure-gnome-session -- --keep-extension`: a first click can be lost to the hot corner'
         : '';
     return doctor.okOptional(
       `Hot corners: ${corners === 'true' ? 'on' : 'off'}; animations: ${animations === 'true' ? 'on' : 'off'}${hint}`,
@@ -239,7 +244,10 @@ export class OptionalGnomeSessionCheck extends OptionalSessionCheck {
 
   /** @returns What to do; the doctor shows it only for a failure, so it is here for completeness */
   async fix(): Promise<string> {
-    return 'Run `appium driver run linux configure-gnome-session` in the session that is meant for automation';
+    return (
+      'Run `appium driver run linux configure-gnome-session -- --keep-extension` in the session that is meant for ' +
+      'automation; without the option it installs and enables the window extension as well'
+    );
   }
 }
 /** Instance registered in the driver's doctor checks */
@@ -427,7 +435,9 @@ export class OptionalSessionChannelsCheck extends OptionalSessionCheck {
   async fix(): Promise<string> {
     return (
       'Run Appium in the desktop session that the apps run in. On GNOME install the extension with ' +
-      `${cliConsole.styleText('bold', INSTALL_EXTENSION)} and log out and in; see the guides of the driver for the rest`
+      `${cliConsole.styleText('bold', CONFIGURE_GNOME)} and log out and in (it also switches off hot corners and ` +
+      `animations; ${cliConsole.styleText('bold', '-- --keep-settings')} leaves those alone); see the guides of the ` +
+      'driver for the rest'
     );
   }
 
