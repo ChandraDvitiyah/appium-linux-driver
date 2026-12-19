@@ -10,6 +10,10 @@ export const executeMethodMap = {
     command: 'linuxTakeWindowScreenshot',
     params: {},
   },
+  'linux: screenshots': {
+    command: 'linuxTakeScreenshots',
+    params: {optional: ['displayId']},
+  },
   'linux: getClipboard': {
     command: 'linuxGetClipboard',
     params: {},

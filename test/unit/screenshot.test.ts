@@ -12,6 +12,79 @@ import {createDriver, createHelper} from '../helpers/mouse-session.js';
 const registerElement = (driver: ReturnType<typeof createDriver>, path: string) =>
   driver.elements.register(createRef(path));
 
+const MONITORS = [
+  {
+    id: 'DP-1',
+    name: 'DP-1',
+    rect: {x: 0, y: 0, width: 2048, height: 1152},
+    pixelWidth: 2048,
+    pixelHeight: 1152,
+    scale: 1,
+    primary: false,
+  },
+  {
+    id: 'DP-2',
+    name: 'DP-2',
+    rect: {x: 2048, y: 0, width: 1280, height: 720},
+    pixelWidth: 1600,
+    pixelHeight: 900,
+    scale: 1.25,
+    primary: true,
+  },
+];
+
+describe('linux: screenshots', () => {
+  it('takes the area of each display and says which one is primary', async () => {
+    const helper = createHelper();
+    helper.displays = MONITORS;
+    const shots = await createDriver(helper).linuxTakeScreenshots();
+    assert.deepEqual(shots, [
+      {id: 'DP-1', primary: false, payload: 'iVBORw=='},
+      {id: 'DP-2', primary: true, payload: 'iVBORw=='},
+    ]);
+    assert.deepEqual(helper.screenshots, [{area: MONITORS[0].rect}, {area: MONITORS[1].rect}]);
+  });
+
+  it('takes one display by its id', async () => {
+    const helper = createHelper();
+    helper.displays = MONITORS;
+    const shots = await createDriver(helper).linuxTakeScreenshots('DP-2');
+    assert.deepEqual(
+      shots.map((s) => s.id),
+      ['DP-2'],
+    );
+    assert.deepEqual(helper.screenshots, [{area: MONITORS[1].rect}]);
+  });
+
+  it('refuses an unknown display and names the known ones, without taking a picture', async () => {
+    const helper = createHelper();
+    helper.displays = MONITORS;
+    const driver = createDriver(helper);
+    await assert.rejects(async () => await driver.linuxTakeScreenshots('HDMI-9'), /'HDMI-9'.*'DP-1', 'DP-2'/);
+    await assert.rejects(async () => await driver.linuxTakeScreenshots(1 as any), errors.InvalidArgumentError);
+    assert.deepEqual(helper.screenshots, []);
+  });
+
+  it('says that there are no displays when the helper lists none', async () => {
+    const helper = createHelper();
+    await assert.rejects(async () => await createDriver(helper).linuxTakeScreenshots('DP-1'), /The displays are: none/);
+    assert.deepEqual(await createDriver(helper).linuxTakeScreenshots(), []);
+  });
+
+  it('is an extension command that the driver knows', async () => {
+    const {executeMethodMap} = await import('../../lib/execute-method-map.js');
+    assert.equal(executeMethodMap['linux: screenshots'].command, 'linuxTakeScreenshots');
+  });
+
+  it('reports a session without a way to list displays as unsupported', async () => {
+    const helper = new FakeHelper(new HelperRequestError('no Wayland display', ERROR_UNAVAILABLE));
+    await assert.rejects(
+      async () => await createDriver(helper).linuxTakeScreenshots(),
+      errors.UnsupportedOperationError,
+    );
+  });
+});
+
 describe('screenshots', () => {
   it('takes the whole screen without an area', async () => {
     const helper = createHelper();
