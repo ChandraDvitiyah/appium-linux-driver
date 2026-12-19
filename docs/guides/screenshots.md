@@ -19,8 +19,8 @@ The compositor gives clients no way to read the screen, so the native helper ask
 
 - **GNOME (Mutter)** through the [extension of the driver](windows.md#gnome-shell-extension), which takes the picture
   inside GNOME Shell. The screenshot service of GNOME Shell itself refuses every client but a few of its own. An
-  extension that was installed before screenshots were added does not have the method: install it again and restart the
-  shell, or the command fails with `unsupported operation` and says so.
+  extension that was installed before screenshots were added does not have the method: run `appium driver run linux install-gnome-extension`
+  again and log in again, or the command fails with `unsupported operation` and says so.
 - **KDE (KWin)** through its screenshot service, the `org.kde.KWin.ScreenShot2` interface that every KWin 6 has. The
   development version of KWin (the line after 6.8, not released yet) also has `org.kde.KWin.ScreenShot3`, which hands the
   image over in a memfd; the helper uses it when its `Version` is 1. KWin has to render to an image, which needs an OpenGL
@@ -28,7 +28,7 @@ The compositor gives clients no way to read the screen, so the native helper ask
   with that reason. Only the development version can also render without one, and there KWin does not report a failed copy of the image (the memfd stays empty), which comes out as a black picture. Up to KWin 6.7 KWin also lets only a
   program with a desktop file that lists `org.kde.KWin.ScreenShot2` in `X-KDE-DBUS-Restricted-Interfaces` use the
   service (`appium driver run linux configure-kde-session` writes that file for the helper), unless
-  `KWIN_SCREENSHOT_NO_PERMISSION_CHECKS=1` is set in its environment (a session that is started for tests can); 6.8 has
+  `KWIN_SCREENSHOT_NO_PERMISSION_CHECKS=1` is set in its environment (a session that is started for tests can); KWin 6.7.90 (a beta of 6.8) and later have
   no such restriction. The headless test containers have no OpenGL, so the tests skip there. In a KDE session of a
   VirtualBox VM (KWin 6.6.6) they pass, both on `llvmpipe` and on VirtualBox's accelerated `SVGA3D`.
 
