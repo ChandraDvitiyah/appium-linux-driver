@@ -30,12 +30,16 @@ model {
       metadata { paths 'lib/actions/**' }
     }
     helper = component 'helper' {
-      description 'Client of the native sidecar (JSON-RPC over stdio), the keyboard and mouse input that goes through it, the window geometry that it reads and changes (and the window that it activates), the screenshots that it takes, the clipboard and the monitors that it lists'
+      description 'Clients of the native sidecars (JSON-RPC over stdio): the helper, with the keyboard and mouse input that goes through it, the window geometry that it reads and changes (and the window that it activates), the screenshots that it takes, the clipboard and the monitors that it lists; and the streamer, which streams the screen through PipeWire'
       metadata { paths 'lib/helper/**' }
     }
     webviews = component 'webviews' {
       description 'Web views of Chromium-based apps: the debugging port that the apps get, the pages that it lists, and the Chromedriver that the commands go to while one is selected'
       metadata { paths 'lib/webviews/**' }
+    }
+    streams = component 'streams' {
+      description 'Streams of the screen as BiDi events (appium:mediaStream): the units (pictures now; video and audio later) that a feed makes, what is sent of them and to whom, and the one stream of a session; the feeds (screenshots taken one after the other, or the stream of the compositor) know the sidecars only through what they are given'
+      metadata { paths 'lib/streams/**' }
     }
     doctor = component 'doctor' {
       description 'Doctor checks that verify the host can automate Linux apps'
@@ -52,16 +56,19 @@ model {
   linux.driver -> linux.helper
   linux.driver -> linux.protocol
   linux.driver -> linux.registry
+  linux.driver -> linux.streams
   linux.driver -> linux.webviews
   linux.commands -> linux.actions
   linux.commands -> linux.atspi
   linux.commands -> linux.locators
+  linux.commands -> linux.streams
   linux.commands -> linux.driver
   linux.commands -> linux.helper
   linux.actions -> linux.helper
   linux.registry -> linux.atspi
   linux.atspi -> linux.locators
   linux.atspi -> linux.utils
+  linux.helper -> linux.streams
   linux.helper -> linux.utils
   linux.webviews -> linux.utils
   linux.doctor -> linux.atspi
