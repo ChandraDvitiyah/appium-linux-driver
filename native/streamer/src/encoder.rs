@@ -1,10 +1,12 @@
 //! The encoders of the video track: a raw picture goes in, units come out. The encoder is behind a trait so that a
-//! codec with a state (H.264 has the configuration that every keyframe carries, and a unit that depends on the one before)
-//! can come later without a change in the rest of the streamer.
+//! codec with a state (H.264 has the configuration that every keyframe carries, and a unit that depends on the one before,
+//! see `h264.rs`) and one without (JPEG) look the same to the rest of the streamer.
 
 use std::thread;
 
 use crate::frame::RawFrame;
+use crate::h264::H264Encoder;
+use crate::openh264::Library;
 use crate::params::VideoSpec;
 use crate::raster;
 use crate::unit::{Output, Track, Unit};
@@ -12,8 +14,21 @@ use crate::unit::{Output, Track, Unit};
 pub trait VideoEncoder: Send {
     /// @param frame - The picture
     /// @param ts_us - Microseconds since the stream started
+    /// @param key - Whether the client needs a keyframe
     /// @returns What the picture makes of: a `Format` if the size changed, and the units
-    fn encode(&mut self, frame: &RawFrame, ts_us: i64) -> Result<Vec<Output>, String>;
+    fn encode(&mut self, frame: &RawFrame, ts_us: i64, key: bool) -> Result<Vec<Output>, String>;
+
+    /// Codes the last picture again, for when no new one comes. A codec whose units stand alone has no need.
+    ///
+    /// @param key - Whether the client needs a keyframe
+    fn repeat(&mut self, _ts_us: i64, _key: bool) -> Result<Vec<Output>, String> {
+        Ok(Vec::new())
+    }
+
+    /// @returns Whether the last picture was left out to hold the bitrate, and is to be repeated
+    fn is_behind(&self) -> bool {
+        false
+    }
 }
 
 /// Every picture is a JPEG of its own, so every unit is a keyframe, and several encoders may work on different pictures
@@ -31,7 +46,7 @@ impl JpegEncoder {
 }
 
 impl VideoEncoder for JpegEncoder {
-    fn encode(&mut self, frame: &RawFrame, ts_us: i64) -> Result<Vec<Output>, String> {
+    fn encode(&mut self, frame: &RawFrame, ts_us: i64, _key: bool) -> Result<Vec<Output>, String> {
         let (data, size) = raster::encode_jpeg(frame.to_raster()?, self.quality, self.scale)?;
         Ok(vec![
             Output::Format {
@@ -71,6 +86,12 @@ pub fn make_video_encoder(spec: &VideoSpec) -> Result<Box<dyn VideoEncoder>, Str
             spec.quality.unwrap_or(80),
             spec.scale.unwrap_or(100),
         ))),
+        "h264" => Ok(Box::new(H264Encoder::new(
+            Library::load()?,
+            spec.fps,
+            spec.bitrate,
+            spec.scale.unwrap_or(100),
+        ))),
         other => Err(format!("no encoder for the video codec '{other}'")),
     }
 }
@@ -104,7 +125,7 @@ mod tests {
     #[test]
     fn makes_a_keyframe_with_the_size_for_a_picture() {
         let mut encoder = JpegEncoder::new(80, 100);
-        let outputs = encoder.encode(&frame(8, 4), 100).unwrap();
+        let outputs = encoder.encode(&frame(8, 4), 100, false).unwrap();
         let [unit] = units(&outputs)[..] else {
             panic!("one unit")
         };
@@ -123,7 +144,7 @@ mod tests {
     #[test]
     fn reports_the_size_after_the_scaling() {
         let mut encoder = JpegEncoder::new(80, 50);
-        let outputs = encoder.encode(&frame(40, 20), 0).unwrap();
+        let outputs = encoder.encode(&frame(40, 20), 0, false).unwrap();
         assert!(matches!(
             outputs[0],
             Output::Format {
@@ -138,14 +159,15 @@ mod tests {
     fn fails_with_a_message_for_a_picture_that_cannot_be_read() {
         let mut broken = frame(8, 4);
         broken.data.truncate(10);
-        assert!(JpegEncoder::new(80, 100).encode(&broken, 0).is_err());
+        assert!(JpegEncoder::new(80, 100).encode(&broken, 0, false).is_err());
     }
 
     #[test]
     fn knows_no_encoder_for_a_codec_that_is_not_there_yet() {
         let spec = VideoSpec {
-            codec: "h264".into(),
+            codec: "hevc".into(),
             fps: 30,
+            bitrate: None,
             quality: None,
             scale: None,
         };

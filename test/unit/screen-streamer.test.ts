@@ -15,6 +15,7 @@ class FakeProcess implements StreamerProcess {
   readonly requests: [string, Record<string, unknown> | undefined][] = [];
   protocol = 1;
   startFails: Error | null = null;
+  capabilities: Record<string, unknown> = {};
   stopped = 0;
   private readonly notifications = new Set<(n: {method: string; params?: Record<string, unknown>}) => void>();
   private readonly exits = new Set<(e: Error) => void>();
@@ -23,6 +24,9 @@ class FakeProcess implements StreamerProcess {
     this.requests.push([method, params]);
     if (method === 'version') {
       return {protocol: this.protocol} as T;
+    }
+    if (method === 'capabilities') {
+      return this.capabilities as T;
     }
     if (method === 'start') {
       if (this.startFails) {
@@ -93,6 +97,22 @@ describe('ScreenStreamer', () => {
     );
     assert.deepEqual(process.requests[1][1], {stream: process.stream, ...REQUEST});
     assert.ok(process.stream.length > 8);
+  });
+
+  it('asks to update a streamer that is too old for video, which still makes pictures', async () => {
+    const process = new FakeProcess();
+    const streamer = new ScreenStreamer(() => process);
+    const video = {...REQUEST, video: {codec: 'h264' as const, fps: 30}};
+    await assert.rejects(
+      streamer.open(video, handlers().handlers),
+      (e) => e instanceof StreamUnavailableError && /update or rebuild/.test(e.message),
+    );
+    await streamer.open(REQUEST, handlers().handlers);
+    // What a 1.0.0 streamer answers
+    process.capabilities = {video: {codecs: ['jpeg'], maxFps: 60}, source: 'mutter', unavailable: null};
+    assert.match((await streamer.getVideoSupport()).unavailable ?? '', /too old for video/);
+    process.protocol = 2;
+    await streamer.open(video, handlers().handlers);
   });
 
   it('passes on the units, the sizes and the end of its stream, and no other', async () => {

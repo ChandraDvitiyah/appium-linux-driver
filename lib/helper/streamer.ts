@@ -15,6 +15,8 @@ import type {HelperNotification} from './protocol.js';
 
 /** The protocol of the streamer that this driver speaks; a streamer with a lower one is not used */
 export const STREAMER_PROTOCOL = 1;
+/** The protocol that video needs */
+export const VIDEO_STREAMER_PROTOCOL = 2;
 /** What to stream; the stream domain owns the shape, so that the feed and the client cannot drift apart */
 export type ScreenStreamRequest = UnitStreamRequest;
 /** A piece of a track, with the fields of the units of `appium:mediaStream` */
@@ -23,6 +25,14 @@ export type StreamedUnit = MediaUnit;
 export type ScreenStreamHandlers = UnitStreamHandlers;
 /** What the caller of `open` gets to control the stream with */
 export type ScreenStreamHandle = UnitStreamHandle;
+
+/** What the streamer can do with video in this session */
+export interface VideoStreamSupport {
+  /** The H.264 encoder and the largest picture that it takes; null if there is none */
+  h264: {encoder: string; maxWidth: number; maxHeight: number} | null;
+  /** Why there is no video; null if there is */
+  unavailable: string | null;
+}
 
 /** The streamer cannot stream here: it is not installed, or the session or the compositor has no way */
 export class StreamUnavailableError extends Error {
@@ -59,6 +69,35 @@ export function createStreamerLauncher(log: () => AppiumLogger): StreamerLaunche
 export class ScreenStreamer implements UnitStreamer {
   constructor(private readonly launch: StreamerLauncher) {}
 
+  /** @returns What the streamer says it can do with video; never rejects, as a failure is why there is none */
+  async getVideoSupport(): Promise<VideoStreamSupport> {
+    const process = this.launch();
+    if (!process) {
+      return {h264: null, unavailable: 'The streamer is not installed'};
+    }
+    try {
+      const {protocol} = await process.request<{protocol?: number}>('version');
+      if (typeof protocol !== 'number' || protocol < VIDEO_STREAMER_PROTOCOL) {
+        return {h264: null, unavailable: 'The streamer is too old for video; update or rebuild it'};
+      }
+      const {video, unavailable} = await process.request<{
+        video?: {h264?: VideoStreamSupport['h264']; h264Unavailable?: string | null};
+        unavailable?: string | null;
+      }>('capabilities');
+      // The compositor first: without it an encoder is of no use
+      if (unavailable) {
+        return {h264: null, unavailable};
+      }
+      return video?.h264
+        ? {h264: video.h264, unavailable: null}
+        : {h264: null, unavailable: video?.h264Unavailable ?? 'The streamer has no H.264 encoder'};
+    } catch (e) {
+      return {h264: null, unavailable: `The streamer failed: ${(e as Error).message}`};
+    } finally {
+      await process.stop().catch(() => {});
+    }
+  }
+
   /**
    * Starts a stream and waits for its first picture.
    *
@@ -89,8 +128,11 @@ export class ScreenStreamer implements UnitStreamer {
     };
     try {
       const {protocol} = await process.request<{protocol?: number}>('version');
-      if (typeof protocol !== 'number' || protocol < STREAMER_PROTOCOL) {
-        throw new StreamUnavailableError(`The streamer speaks protocol ${protocol}, this needs ${STREAMER_PROTOCOL}`);
+      const needed = request.video.codec === 'h264' ? VIDEO_STREAMER_PROTOCOL : STREAMER_PROTOCOL;
+      if (typeof protocol !== 'number' || protocol < needed) {
+        throw new StreamUnavailableError(
+          `The streamer speaks protocol ${protocol}, this needs ${needed}; update or rebuild it`,
+        );
       }
       const info = await process.request<{width: number; height: number; source: string}>('start', {
         stream,
@@ -157,6 +199,11 @@ function createHandle(
     setActive: async (active) => {
       if (!state.ended) {
         await process.request('pause', {stream, paused: !active}).catch(() => {});
+      }
+    },
+    requestKeyFrame: async () => {
+      if (!state.ended) {
+        await process.request('keyframe', {stream}).catch(() => {});
       }
     },
     stop: async () => {
