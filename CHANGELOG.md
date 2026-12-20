@@ -1,3 +1,9 @@
+## [1.2.0](https://github.com/appium/appium-linux-driver/compare/v1.1.0...v1.2.0) (2026-12-20)
+
+### Features
+
+* add an AAC audio track to the video stream ([#50](https://github.com/appium/appium-linux-driver/issues/50)) ([ee1e775](https://github.com/appium/appium-linux-driver/commit/ee1e7750658481e4fc9070b576e427606524f612))
+
 ## [1.1.0](https://github.com/appium/appium-linux-driver/compare/v1.0.0...v1.1.0) (2026-12-20)
 
 ### Features
