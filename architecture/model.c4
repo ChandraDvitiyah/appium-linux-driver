@@ -33,6 +33,10 @@ model {
       description 'Client of the native sidecar (JSON-RPC over stdio), the keyboard and mouse input that goes through it, the window geometry that it reads and changes (and the window that it activates), the screenshots that it takes, the clipboard and the monitors that it lists'
       metadata { paths 'lib/helper/**' }
     }
+    webviews = component 'webviews' {
+      description 'Web views of Chromium-based apps: the debugging port that the apps get, the pages that it lists, and the Chromedriver that the commands go to while one is selected'
+      metadata { paths 'lib/webviews/**' }
+    }
     doctor = component 'doctor' {
       description 'Doctor checks that verify the host can automate Linux apps'
       metadata { paths 'lib/doctor/**' }
@@ -48,6 +52,7 @@ model {
   linux.driver -> linux.helper
   linux.driver -> linux.protocol
   linux.driver -> linux.registry
+  linux.driver -> linux.webviews
   linux.commands -> linux.actions
   linux.commands -> linux.atspi
   linux.commands -> linux.locators
@@ -58,6 +63,7 @@ model {
   linux.atspi -> linux.locators
   linux.atspi -> linux.utils
   linux.helper -> linux.utils
+  linux.webviews -> linux.utils
   linux.doctor -> linux.atspi
   linux.doctor -> linux.helper
   linux.doctor -> linux.utils

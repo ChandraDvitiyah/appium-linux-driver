@@ -15,6 +15,10 @@ declare module '../driver.js' {
  * @param args - Arguments to pass to the script
  */
 export async function execute(this: LinuxDriver, script: string, args?: readonly any[] | StringRecord): Promise<any> {
+  // Other scripts belong to the web page when a web view is selected
+  if (this.webviews.isActive && !/^\s*linux:/.test(String(script))) {
+    return await this.webviews.execute(script, args);
+  }
   this.log.info(`Executing extension command '${script}'`);
   const formattedScript = String(script)
     .trim()

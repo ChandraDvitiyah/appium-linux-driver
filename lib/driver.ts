@@ -3,8 +3,12 @@ import type {
   DriverCaps,
   DriverOpts,
   ExternalDriver,
+  HTTPBody,
+  HTTPMethod,
   InitialOpts,
+  RouteMatcher,
   StringRecord,
+  TimeoutValue,
   W3CDriverCaps,
 } from '@appium/types';
 import {BaseDriver, errors} from 'appium/driver.js';
@@ -28,6 +32,7 @@ import {
   linuxTerminateApp,
 } from './commands/applications.js';
 import {linuxGetClipboard, linuxSetClipboard} from './commands/clipboard.js';
+import {getContexts, getCurrentContext, linuxGetContexts, setContext} from './commands/context.js';
 import {linuxListDisplays} from './commands/display.js';
 import {
   active,
@@ -71,6 +76,7 @@ import type {LinuxConstraints} from './constraints.js';
 import {ElementRegistry} from './element-registry.js';
 import {executeMethodMap} from './execute-method-map.js';
 import {HelperManager, createHelperLauncher} from './helper/index.js';
+import {WEBVIEW_PROXY_AVOID_LIST, WebViewSession} from './webviews/index.js';
 
 type LinuxDriverOpts = DriverOpts<LinuxConstraints>;
 type LinuxDriverCaps = DriverCaps<LinuxConstraints>;
@@ -100,6 +106,8 @@ export class LinuxDriver
   isAppRunning: (app: AppInfo) => boolean = isApplicationRunning;
   /** @internal The native helper, started by the first command that needs it; tests may set a stand-in */
   helper = new HelperManager(createHelperLauncher(() => this.log));
+  /** @internal The web views of the application under test, and the debugging port that they are reached by */
+  webviews = new WebViewSession(this, () => !this.appInfo || this.isAppRunning(this.appInfo));
 
   private appInfo: AppInfo | null = null;
 
@@ -108,6 +116,44 @@ export class LinuxDriver
     super(opts);
     this.desiredCapConstraints = structuredClone(LINUX_CONSTRAINTS);
     this.locatorStrategies = [...SUPPORTED_STRATEGIES];
+  }
+
+  /** @returns Whether commands go to Chromedriver, which they do while a web view is selected */
+  override proxyActive(_sessionId?: string): boolean {
+    return this.webviews.isActive;
+  }
+
+  /** @returns The routes that the driver handles itself while a web view is selected */
+  override getProxyAvoidList(_sessionId?: string): RouteMatcher[] {
+    return WEBVIEW_PROXY_AVOID_LIST;
+  }
+
+  /** @returns Always true: the commands can go to Chromedriver */
+  override canProxy(): boolean {
+    return true;
+  }
+
+  /** Hands an HTTP request and its response over to Chromedriver, while a web view is selected */
+  proxyReqRes(...args: any[]): any {
+    return this.webviews.proxyRequest(...args);
+  }
+
+  /** Sends a command to Chromedriver, while a web view is selected; Appium does it for the commands of plugins */
+  async proxyCommand(url: string, method: HTTPMethod, body: HTTPBody = null): Promise<any> {
+    return await this.webviews.sendCommand(url, method, body);
+  }
+
+  /** Keeps the timeouts here, as they belong to the session, and mirrors them to Chromedriver while a web view is selected */
+  override async timeouts(
+    type?: string,
+    ms?: number | string,
+    script?: TimeoutValue,
+    pageLoad?: TimeoutValue,
+    implicit?: TimeoutValue,
+    command?: number,
+  ): Promise<void> {
+    await super.timeouts(type, ms, script, pageLoad, implicit, command);
+    await this.webviews.mirrorTimeouts();
   }
 
   /**
@@ -139,6 +185,7 @@ export class LinuxDriver
 
   /** Terminates the apps that the driver launched (unless `skipAppKill` is set), closes the AT-SPI connection and clears the state */
   override async deleteSession(): Promise<void> {
+    await this.webviews.dispose();
     await this.apps?.shutdown(!this.opts?.skipAppKill);
     await this.helper.stop();
     this.atspi?.close();
@@ -199,7 +246,9 @@ export class LinuxDriver
    */
   async openApplication(request: Omit<OpenRequest, 'timeoutMs'>): Promise<OpenedApp> {
     const timeoutMs = (this.opts.launchTimeout as number | undefined) ?? DEFAULT_LAUNCH_TIMEOUT_MS;
-    const opened = await this.requireApps().open({...request, timeoutMs});
+    // The app gets the port of the web views, if it is started
+    const args = request.appPath ? this.webviews.addLaunchArguments(request.arguments) : request.arguments;
+    const opened = await this.requireApps().open({...request, arguments: args, timeoutMs});
     this.setApplication(opened.info);
     return opened;
   }
@@ -216,6 +265,7 @@ export class LinuxDriver
       this.appRef = info.ref;
       return;
     }
+    this.webviews.release(); // the web view belongs to the previous app
     this.appInfo = info;
     this.appRef = info?.ref ?? null;
     this.currentWindowRef = null;
@@ -247,6 +297,7 @@ export class LinuxDriver
   private async startSession(): Promise<void> {
     const target = readAppTarget(this.opts as LinuxDriverOpts);
     const launchOptions = readLaunchOptions(this.opts as LinuxDriverOpts);
+    await this.webviews.prepare(Boolean(target && (target.processId != null || this.opts.noReset)));
     try {
       this.atspi = await AtspiSession.connect();
     } catch (e) {
@@ -300,6 +351,11 @@ Object.assign(LinuxDriver.prototype, {
   execute,
   // find
   findElOrEls,
+  // context
+  getCurrentContext,
+  getContexts,
+  setContext,
+  linuxGetContexts,
   // clipboard
   linuxGetClipboard,
   linuxSetClipboard,
