@@ -23,6 +23,15 @@ function createDriver(helper: FakeHelper, nodes: FakeNode[] = APP): LinuxDriver 
   return driver;
 }
 
+function createUnreadableField(helper: FakeHelper) {
+  const field = {path: '/field', role: ROLE.text, text: 'abc', interfaces: ['Text', 'EditableText']};
+  const driver = createDriver(helper, [field]);
+  driver.atspi!.getText = async () => {
+    throw new Error('read failed');
+  };
+  return {driver, field, id: driver.elements.register(createRef(field.path))};
+}
+
 const APP: FakeNode[] = [
   {path: '/root', role: ROLE.application, children: ['/field', '/stubborn']},
   {path: '/field', role: ROLE.text, text: 'ab', interfaces: ['Text', 'EditableText']},
@@ -272,6 +281,28 @@ describe('typing instead of AT-SPI', () => {
     ]);
   });
 
+  it('types at the end without replacing a writable field when reading its text fails', async () => {
+    const helper = new FakeHelper();
+    const {driver, field, id} = createUnreadableField(helper);
+    await driver.setValue('Z', id);
+    // The fake helper records keystrokes without applying them to the field.
+    assert.equal(field.text, 'abc');
+    assert.deepEqual(helper.requests, [
+      'input.key 29 true',
+      'input.key 107 true',
+      'input.key 107 false',
+      'input.key 29 false',
+      'input.type Z',
+    ]);
+  });
+
+  it('leaves the field intact when neither reading nor typing is possible', async () => {
+    const helper = new FakeHelper(new HelperRequestError('no input', ERROR_UNAVAILABLE));
+    const {driver, field, id} = createUnreadableField(helper);
+    await assert.rejects(driver.setValue('Z', id), /no input/);
+    assert.equal(field.text, 'abc');
+  });
+
   it('clears such an element with Select All and Backspace', async () => {
     const helper = new FakeHelper();
     const driver = createDriver(helper);
@@ -293,6 +324,17 @@ describe('typing instead of AT-SPI', () => {
     const id = driver.elements.register(createRef('/field'));
     await driver.setValue('cd', id);
     assert.equal(await driver.getText(id), 'abcd');
+    assert.deepEqual(helper.requests, []);
+  });
+
+  it('uses AT-SPI when the field is empty and readable', async () => {
+    const helper = new FakeHelper();
+    const driver = createDriver(helper, [
+      {path: '/empty', role: ROLE.text, text: '', interfaces: ['Text', 'EditableText']},
+    ]);
+    const id = driver.elements.register(createRef('/empty'));
+    await driver.setValue('Z', id);
+    assert.equal(await driver.getText(id), 'Z');
     assert.deepEqual(helper.requests, []);
   });
 

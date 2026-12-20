@@ -77,8 +77,8 @@ export async function click(this: LinuxDriver, elementId: string): Promise<void>
 }
 
 /**
- * Appends text to an editable element, as the W3C Send Keys command does. The text is set through AT-SPI; when the
- * element refuses that, or the text holds special keys such as Enter, it is typed through the native helper.
+ * Appends text to an editable element, as the W3C Send Keys command does. If AT-SPI cannot read or update the
+ * current text, or the input holds special keys such as Enter, the native helper types it instead.
  *
  * @param text - The text to type, which may hold W3C special keys
  * @param elementId - The element to update
@@ -88,11 +88,14 @@ export async function setValue(this: LinuxDriver, text: string, elementId: strin
   const {atspi} = this.requireApp();
   const ref = this.elements.resolve(elementId);
   const typeAtEnd = async () => await this.helper.appendText(text);
-  if (containsSpecialKeys(text)) {
+  // Replacing the contents is safe only after a successful read, including a read of an empty string.
+  const current = containsSpecialKeys(text)
+    ? null
+    : await runGuarded(async () => await atspi.getText(ref).catch(rethrowIfGone(() => null)));
+  if (current === null) {
     await focusAndType(this, elementId, typeAtEnd);
     return;
   }
-  const current = await runGuarded(async () => await atspi.getText(ref).catch(rethrowIfGone(() => '')));
   await replaceText(this, elementId, current + text, typeAtEnd);
 }
 

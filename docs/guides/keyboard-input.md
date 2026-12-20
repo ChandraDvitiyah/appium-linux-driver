@@ -9,9 +9,10 @@ the commands fail with `unsupported operation` and the reason.
 
 ## Send Keys and Clear
 
-`setValue` (Send Keys) appends the text to an editable element. If the element refuses AT-SPI text updates, the driver
-focuses it, moves the caret to the end and types the text. `clear` selects all and deletes. Before it types into an
-element, the driver checks that the element took the focus, and fails with `element not interactable` otherwise.
+`setValue` (Send Keys) appends the text to an editable element. If AT-SPI cannot read the existing text or the element
+refuses an update, the driver focuses the element, moves the caret to the end and types the text. `clear` selects all
+and deletes. Before it types into an element, the driver checks that the element took the focus, and fails with
+`element not interactable` otherwise.
 
 The text may hold the [W3C special keys](https://www.w3.org/TR/webdriver/#keyboard-actions), such as `` (Enter):
 then the text is always typed, never set. A modifier (Shift, Control, Alt, Meta) stays held until the NULL key ``
