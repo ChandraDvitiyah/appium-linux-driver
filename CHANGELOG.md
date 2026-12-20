@@ -1,3 +1,9 @@
+## [1.1.0](https://github.com/appium/appium-linux-driver/compare/v1.0.0...v1.1.0) (2026-12-20)
+
+### Features
+
+* stream the screen as H.264 video over BiDi ([#49](https://github.com/appium/appium-linux-driver/issues/49)) ([cf79e7b](https://github.com/appium/appium-linux-driver/commit/cf79e7b6250b0faa549be1f0e44167c41128f96e))
+
 ## 1.0.0 (2026-12-20)
 
 ### Features
