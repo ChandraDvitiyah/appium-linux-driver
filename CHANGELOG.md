@@ -1,3 +1,9 @@
+## [1.3.4](https://github.com/appium/appium-linux-driver/compare/v1.3.3...v1.3.4) (2026-12-21)
+
+### Bug Fixes
+
+* report a click whose AT-SPI action fails ([#58](https://github.com/appium/appium-linux-driver/issues/58)) ([d1d376b](https://github.com/appium/appium-linux-driver/commit/d1d376b5a3b2c41e44c81509dbad611533426631))
+
 ## [1.3.3](https://github.com/appium/appium-linux-driver/compare/v1.3.2...v1.3.3) (2026-12-21)
 
 ### Bug Fixes
