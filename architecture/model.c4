@@ -22,7 +22,7 @@ model {
       metadata { paths 'lib/atspi/**' }
     }
     locators = component 'locators' {
-      description 'Locator languages (predicate string, class chain, XPath analysis): parsing and errors, with no knowledge of what is being searched'
+      description 'Locator languages (predicate string, class chain, XPath): parsing, errors and the evaluation of XPath on an XML document in a child process with limits, with no knowledge of what is being searched'
       metadata { paths 'lib/locators/**' }
     }
     actions = component 'actions' {

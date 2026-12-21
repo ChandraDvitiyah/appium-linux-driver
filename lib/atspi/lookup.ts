@@ -1,11 +1,11 @@
-import {InvalidLocatorError, collectRequestedAttributes} from '../locators/index.js';
+import {InvalidLocatorError, buildDocument} from '../locators/index.js';
+import type {XPathRunner} from '../locators/index.js';
 import {isGoneError} from './element-ops.js';
 import {searchTree} from './lazy-search.js';
-import {selectNodes} from './locator.js';
 import {SUPPORTED_STRATEGIES, buildLazyQuery} from './strategies.js';
 import type {LazyQuery} from './strategies.js';
 import type {AtspiTransport, ObjectRef} from './transport.js';
-import {buildDocument, getFieldsForAttributes, serializePretty} from './tree.js';
+import {getFieldsForAttributes, listNodes, serializePretty, buildXmlNode} from './tree.js';
 import {walkTree} from './walker.js';
 import {listScopeChildren, walkWindowScope} from './windows.js';
 
@@ -39,6 +39,7 @@ export class ElementGoneError extends Error {
  * Parses the locator once, so that a lookup can be repeated without parsing it again.
  *
  * @param t - The AT-SPI bus transport
+ * @param xpath - Evaluates the `xpath` strategy
  * @param strategy - Locator strategy, one of `SUPPORTED_STRATEGIES`
  * @param selector - Locator value
  * @param options - Early exit and warning hook
@@ -48,13 +49,14 @@ export class ElementGoneError extends Error {
  */
 export function prepareLookup(
   t: AtspiTransport,
+  xpath: XPathRunner,
   strategy: string,
   selector: string,
   options: LookupOptions = {},
 ): (scope: LookupScope) => Promise<ObjectRef[]> {
   let read: (scope: LookupScope) => Promise<ObjectRef[]>;
   if (strategy === 'xpath') {
-    read = createXPathLookup(t, selector, options);
+    read = createXPathLookup(t, xpath, selector, options);
   } else {
     const query = buildLazyQuery(strategy, selector);
     if (!query) {
@@ -68,7 +70,9 @@ export function prepareLookup(
     try {
       return await read(scope);
     } catch (e) {
-      throw scope.context && isGoneError(e) ? new ElementGoneError() : e;
+      // The message of a locator error quotes the selector, which may look like that of a vanished object
+      const isGone = scope.context && !(e instanceof InvalidLocatorError) && isGoneError(e);
+      throw isGone ? new ElementGoneError() : e;
     }
   };
 }
@@ -85,7 +89,9 @@ export async function readPageSource(
   scope: Omit<LookupScope, 'context'>,
   onWarning?: (message: string) => void,
 ): Promise<string> {
-  return serializePretty(buildDocument(await walkWindowScope(t, scope.appRef, scope.window, {onWarning})).doc);
+  return serializePretty(
+    buildDocument(buildXmlNode(await walkWindowScope(t, scope.appRef, scope.window, {onWarning}))).doc,
+  );
 }
 
 /** Reads only what the query looks at and stops early where it can */
@@ -110,17 +116,20 @@ function createLazyLookup(
 /** Builds the XML document of the scope, but reads only the attributes that the expression looks at */
 function createXPathLookup(
   t: AtspiTransport,
+  xpath: XPathRunner,
   expression: string,
   options: LookupOptions,
 ): (scope: LookupScope) => Promise<ObjectRef[]> {
-  // Every skipped group of attributes saves a D-Bus call per node
-  const fields = getFieldsForAttributes(collectRequestedAttributes(expression));
   const {onWarning} = options;
   return async ({appRef, window, context}) => {
+    // Every skipped group of attributes saves a D-Bus call per node
+    const walkOptions = {fields: getFieldsForAttributes(await xpath.readAttributes(expression)), onWarning};
     const tree = context
-      ? await walkTree(t, context, {fields, onWarning})
-      : await walkWindowScope(t, appRef, window, {fields, onWarning});
-    const found = selectNodes(buildDocument(tree), expression, Boolean(context)).map((n) => n.ref);
+      ? await walkTree(t, context, walkOptions)
+      : await walkWindowScope(t, appRef, window, walkOptions);
+    const positions = await xpath.select(buildXmlNode(tree), expression, Boolean(context));
+    const nodes = listNodes(tree);
+    const found = positions.map((position) => nodes[position].ref);
     return options.first ? found.slice(0, 1) : found;
   };
 }
