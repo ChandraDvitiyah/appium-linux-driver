@@ -8,7 +8,7 @@ import {LinuxDriver} from '../../lib/driver.js';
 import {HelperRequestError} from '../../lib/helper/client.js';
 import {HelperInput} from '../../lib/helper/input.js';
 import {HelperManager} from '../../lib/helper/manager.js';
-import {ERROR_UNAVAILABLE, INPUT_PROTOCOL} from '../../lib/helper/protocol.js';
+import {ERROR_INVALID_PARAMS, ERROR_UNAVAILABLE, INPUT_PROTOCOL} from '../../lib/helper/protocol.js';
 import {FakeHelper, createHelperManager, createIdleHelperManager} from '../helpers/fake-helper.js';
 import {FakeTransport, ROLE, createRef} from '../helpers/fake-transport.js';
 import type {FakeNode} from '../helpers/fake-transport.js';
@@ -303,6 +303,73 @@ describe('typing instead of AT-SPI', () => {
     ]);
   });
 
+  it('fills an empty password field even when GTK does not support GrabFocus', async () => {
+    const helper = new FakeHelper();
+    const field = {path: '/empty', role: ROLE.passwordText, text: '', interfaces: ['Text', 'EditableText']};
+    const driver = createDriver(helper, [field]);
+    driver.atspi!.grabFocus = async () => {
+      throw new Error('org.freedesktop.DBus.Error.NotSupported');
+    };
+    await driver.setValue('é', driver.elements.register(createRef(field.path)));
+    assert.equal(field.text, 'é');
+    assert.deepEqual(helper.requests, []);
+  });
+
+  it('never types into another window when a nonempty password field refuses focus', async () => {
+    const helper = new FakeHelper();
+    const field = {path: '/masked', role: ROLE.passwordText, text: '●', refusesFocus: true};
+    const driver = createDriver(helper, [field]);
+    await assert.rejects(
+      driver.setValue('Z', driver.elements.register(createRef(field.path))),
+      /cannot take the keyboard focus/,
+    );
+    assert.equal(field.text, '●');
+    assert.deepEqual(helper.requests, []);
+  });
+
+  for (const [role, mask] of [
+    [ROLE.text, '●'],
+    [ROLE.listItem, '•••'],
+    [ROLE.text, '***'],
+  ] as const) {
+    it(`does not write back a mask of ${mask} for role ${role}`, async () => {
+      const helper = new FakeHelper();
+      const field = {path: '/masked', role, text: mask, interfaces: ['Text', 'EditableText']};
+      const driver = createDriver(helper, [field]);
+      await driver.setValue('Z', driver.elements.register(createRef(field.path)));
+      assert.equal(field.text, mask);
+      assert.equal(helper.requests.at(-1), 'input.type Z');
+    });
+  }
+
+  it('keeps the unsupported character out of a Send Keys error', async () => {
+    const helper = new FakeHelper();
+    const request = helper.request.bind(helper);
+    helper.request = async <T>(method: string, params?: Record<string, unknown>) => {
+      if (method === 'input.type') {
+        throw new HelperRequestError("cannot type 'é'", ERROR_INVALID_PARAMS);
+      }
+      return await request<T>(method, params);
+    };
+    const field = {path: '/masked', role: ROLE.passwordText, text: '●'};
+    const driver = createDriver(helper, [field]);
+    await assert.rejects(driver.setValue('é', driver.elements.register(createRef(field.path))), {
+      name: 'InvalidArgumentError',
+      message: 'The native helper cannot type the supplied text',
+    });
+  });
+
+  it('reads and appends to a GTK entry that clamps negative end offsets to zero', async () => {
+    const helper = new FakeHelper();
+    const field = {path: '/field', role: ROLE.text, text: 'a😀b', interfaces: ['Text', 'EditableText']};
+    const driver = createDriver(helper, [field]);
+    const id = driver.elements.register(createRef(field.path));
+    assert.equal(await driver.getText(id), 'a😀b');
+    await driver.setValue('Z', id);
+    assert.equal(field.text, 'a😀bZ');
+    assert.deepEqual(helper.requests, []);
+  });
+
   it('types at the end without replacing a writable field when reading its text fails', async () => {
     const helper = new FakeHelper();
     const {driver, field, id} = createUnreadableField(helper);
@@ -316,6 +383,15 @@ describe('typing instead of AT-SPI', () => {
       'input.key 29 false',
       'input.type Z',
     ]);
+  });
+
+  it('does not treat a short read as an empty field', async () => {
+    const helper = new FakeHelper();
+    const {driver, field, id} = createUnreadableField(helper);
+    driver.atspi!.getText = async () => '';
+    await driver.setValue('Z', id);
+    assert.equal(field.text, 'abc');
+    assert.equal(helper.requests.at(-1), 'input.type Z');
   });
 
   it('leaves the field intact when neither reading nor typing is possible', async () => {

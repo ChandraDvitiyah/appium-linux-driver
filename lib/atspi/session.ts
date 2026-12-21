@@ -8,7 +8,7 @@ import {
   readElementTagName,
   readElementText,
 } from './attributes.js';
-import {clickViaAction, getExtents, getText, grabFocus, setTextContents} from './element-ops.js';
+import {clickViaAction, getCharacterCount, getExtents, getText, grabFocus, setTextContents} from './element-ops.js';
 import type {Rect} from './element-ops.js';
 import {prepareLookup, readPageSource} from './lookup.js';
 import type {LookupOptions, LookupScope} from './lookup.js';
@@ -112,9 +112,14 @@ export class AtspiSession {
     return getRoleName(await readRole(this.a11y, ref)) === 'password text';
   }
 
+  /** @returns The number of characters without reading the contents */
+  async getCharacterCount(ref: ObjectRef): Promise<number> {
+    return await getCharacterCount(this.a11y, ref);
+  }
+
   /** @returns The whole text of an element that implements the `Text` interface */
-  async getText(ref: ObjectRef): Promise<string> {
-    return await getText(this.a11y, ref);
+  async getText(ref: ObjectRef, count?: number): Promise<string> {
+    return await getText(this.a11y, ref, count);
   }
 
   /** @returns Whether the element accepted the new text */

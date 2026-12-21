@@ -9,13 +9,16 @@ the commands fail with `unsupported operation` and the reason.
 
 ## Send Keys and Clear
 
-`setValue` (Send Keys) appends the text to an editable element. If AT-SPI cannot read the existing text or the element
-refuses an update, the driver focuses the element, moves the caret to the end and types the text. `clear` selects all
-and deletes. Before it types into an element, the driver checks that the element took the focus, and fails with
-`element not interactable` otherwise.
+`setValue` (Send Keys) appends text to an editable element. When AT-SPI reports a character count of zero,
+the driver can set plain text directly, even in a password field that refuses keyboard focus.
 
-For elements with the AT-SPI `password text` role, Send Keys always types at the end through the native helper.
-This keeps the driver from replacing the contents with mask characters returned by the application.
+For nonempty fields, the driver uses the native helper if the role is `password text` or the text consists
+entirely of one of GTK's usual mask characters (`●`, `•`, `✱`, `✺` or `*`). A custom mask on another role
+may be indistinguishable from ordinary text.
+
+The driver also uses the helper if it cannot read the existing text reliably or the element refuses an update.
+Before typing, it checks that the element took the focus and fails with `element not interactable` otherwise.
+Send Keys moves the caret to the end before typing. The fallback for `clear` selects all and deletes.
 
 The text may hold the [W3C special keys](https://www.w3.org/TR/webdriver/#keyboard-actions), such as `` (Enter):
 then the text is always typed, never set. A modifier (Shift, Control, Alt, Meta) stays held until the NULL key ``

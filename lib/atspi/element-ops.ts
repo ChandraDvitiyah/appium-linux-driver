@@ -74,9 +74,23 @@ export async function getExtents(
   return {x, y, width, height};
 }
 
+/** @returns The end offset of the text, including masked characters */
+export async function getCharacterCount(t: AtspiTransport, ref: ObjectRef): Promise<number> {
+  const value = await callObject<unknown>(t, ref, 'org.freedesktop.DBus.Properties', 'Get', 'ss', [
+    `${ATSPI}.Text`,
+    'CharacterCount',
+  ]);
+  const count = unwrapVariant(value);
+  if (typeof count !== 'number' || !Number.isInteger(count) || count < 0) {
+    throw new Error('AT-SPI returned an invalid CharacterCount');
+  }
+  return count;
+}
+
 /** @returns The whole text of an element that implements the `Text` interface */
-export async function getText(t: AtspiTransport, ref: ObjectRef): Promise<string> {
-  return await call<string>(t, ref, 'Text', 'GetText', 'ii', [0, -1]);
+export async function getText(t: AtspiTransport, ref: ObjectRef, count?: number): Promise<string> {
+  // GTK 4.18 clamps an end offset of -1 to zero, even for nonempty entries.
+  return await call<string>(t, ref, 'Text', 'GetText', 'ii', [0, count ?? (await getCharacterCount(t, ref))]);
 }
 
 /** @returns Whether the element accepted the new text (`EditableText` interface) */

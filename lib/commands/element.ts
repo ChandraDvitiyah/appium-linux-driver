@@ -78,10 +78,11 @@ export async function click(this: LinuxDriver, elementId: string): Promise<void>
 
 /**
  * Appends text to an editable element, as the W3C Send Keys command does. If AT-SPI cannot read or update the
- * current text, the field is a password, or the input holds special keys such as Enter, the native helper types it instead.
+ * current text safely, the field contains masked text, or the input holds special keys, the native helper types it instead.
  *
  * @param text - The text to type, which may hold W3C special keys
  * @param elementId - The element to update
+ * @throws {errors.ElementNotInteractableError} If typing is needed and the element cannot take focus
  * @throws {errors.UnsupportedOperationError} If AT-SPI cannot safely append the text and the helper cannot type
  */
 export async function setValue(this: LinuxDriver, text: string, elementId: string): Promise<void> {
@@ -90,11 +91,20 @@ export async function setValue(this: LinuxDriver, text: string, elementId: strin
   const typeAtEnd = async () => await this.helper.appendText(text);
   const current = await runGuarded(async () => {
     try {
-      // A password field may return a mask even when GetText succeeds. Never write that mask back.
-      if (containsSpecialKeys(text) || (await atspi.isPasswordText(ref))) {
+      if (containsSpecialKeys(text)) {
         return null;
       }
-      return await atspi.getText(ref);
+      // An empty field has no prefix to preserve, even when GTK refuses GrabFocus.
+      const count = await atspi.getCharacterCount(ref);
+      if (count === 0) {
+        return '';
+      }
+      if (await atspi.isPasswordText(ref)) {
+        return null;
+      }
+      const value = await atspi.getText(ref, count);
+      // GTK also exposes masked entries as text and list items. Cover its default masks and fallback.
+      return value.length < count || /^([●•✱✺*])\1*$/u.test(value) ? null : value;
     } catch (err) {
       if (isGoneError(err)) {
         throw err;
