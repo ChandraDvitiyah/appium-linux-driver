@@ -10,7 +10,7 @@ import {HelperInput} from '../../lib/helper/input.js';
 import {HelperManager} from '../../lib/helper/manager.js';
 import {ERROR_INVALID_PARAMS, ERROR_UNAVAILABLE, INPUT_PROTOCOL} from '../../lib/helper/protocol.js';
 import {FakeHelper, createHelperManager, createIdleHelperManager} from '../helpers/fake-helper.js';
-import {FakeTransport, ROLE, createRef} from '../helpers/fake-transport.js';
+import {FakeTransport, ROLE, STATE, createRef} from '../helpers/fake-transport.js';
 import type {FakeNode} from '../helpers/fake-transport.js';
 
 function createDriver(helper: FakeHelper, nodes: FakeNode[] = APP): LinuxDriver {
@@ -315,6 +315,40 @@ describe('typing instead of AT-SPI', () => {
     assert.deepEqual(helper.requests, []);
   });
 
+  for (const [focused, active] of [
+    [true, true],
+    [false, true],
+    [true, false],
+  ]) {
+    it(`checks field focus (${focused}) and window activation (${active}) when GTK cannot grab focus`, async () => {
+      const helper = new FakeHelper();
+      const field = {
+        path: '/masked',
+        role: ROLE.passwordText,
+        text: '',
+        stateBits: focused ? [STATE.focused] : [],
+      };
+      const driver = createDriver(helper, [
+        {path: '/root', role: ROLE.application, children: ['/frame']},
+        {path: '/frame', role: ROLE.frame, stateBits: active ? [STATE.active] : [], children: [field.path]},
+        field,
+      ]);
+      driver.atspi!.grabFocus = async () => {
+        throw new Error('org.freedesktop.DBus.Error.NotSupported');
+      };
+      const id = driver.elements.register(createRef(field.path));
+      await driver.setValue('abc', id);
+      if (focused && active) {
+        await driver.setValue('Z', id);
+        assert.equal(helper.requests.at(-1), 'input.type Z');
+      } else {
+        await assert.rejects(driver.setValue('Z', id), /cannot take the keyboard focus/);
+        assert.deepEqual(helper.requests, []);
+      }
+      assert.equal(field.text, 'abc');
+    });
+  }
+
   it('never types into another window when a nonempty password field refuses focus', async () => {
     const helper = new FakeHelper();
     const field = {path: '/masked', role: ROLE.passwordText, text: '●', refusesFocus: true};
@@ -342,12 +376,14 @@ describe('typing instead of AT-SPI', () => {
     });
   }
 
-  it('keeps the unsupported character out of a Send Keys error', async () => {
+  it('redacts the unsupported character but keeps the keyboard layout advice', async () => {
+    const advice =
+      "the keyboard layout is 'de' and characters are supported only on 'us'; send key codes with input.key";
     const helper = new FakeHelper();
     const request = helper.request.bind(helper);
     helper.request = async <T>(method: string, params?: Record<string, unknown>) => {
       if (method === 'input.type') {
-        throw new HelperRequestError("cannot type 'é'", ERROR_INVALID_PARAMS);
+        throw new HelperRequestError(`cannot type 'é': ${advice}`, ERROR_INVALID_PARAMS);
       }
       return await request<T>(method, params);
     };
@@ -355,7 +391,7 @@ describe('typing instead of AT-SPI', () => {
     const driver = createDriver(helper, [field]);
     await assert.rejects(driver.setValue('é', driver.elements.register(createRef(field.path))), {
       name: 'InvalidArgumentError',
-      message: 'The native helper cannot type the supplied text',
+      message: `cannot type '…': ${advice} (helper error ${ERROR_INVALID_PARAMS})`,
     });
   });
 

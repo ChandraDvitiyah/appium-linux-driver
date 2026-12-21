@@ -170,7 +170,9 @@ export class HelperInput {
       const error = convertToDriverError(e);
       if (method === 'input.type' && error instanceof errors.InvalidArgumentError) {
         // The helper can quote a character from the supplied text, including a password.
-        throw new errors.InvalidArgumentError('The native helper cannot type the supplied text');
+        throw new errors.InvalidArgumentError(
+          error.message.replace(/cannot type '(?:\\.|[^'\\])*'/gu, "cannot type '…'"),
+        );
       }
       throw error;
     }

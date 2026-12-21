@@ -15,7 +15,7 @@ import type {LookupOptions, LookupScope} from './lookup.js';
 import {getRoleName} from './roles.js';
 import {connectAtspi, enableAccessibility} from './transport.js';
 import type {AtspiTransport, ObjectRef} from './transport.js';
-import {readRole} from './walker.js';
+import {readDetails, readRole} from './walker.js';
 import {findWindowOf, listWindows} from './windows.js';
 import type {WindowInfo} from './windows.js';
 
@@ -107,14 +107,18 @@ export class AtspiSession {
     return await clickViaAction(this.a11y, ref);
   }
 
-  /** @returns Whether the field can expose a mask instead of its contents */
-  async isPasswordText(ref: ObjectRef): Promise<boolean> {
-    return getRoleName(await readRole(this.a11y, ref)) === 'password text';
-  }
-
-  /** @returns The number of characters without reading the contents */
-  async getCharacterCount(ref: ObjectRef): Promise<number> {
-    return await getCharacterCount(this.a11y, ref);
+  /** @returns The prefix safe to write back when appending, or null if the helper must type instead */
+  async readAppendableText(ref: ObjectRef): Promise<string | null> {
+    const count = await getCharacterCount(this.a11y, ref);
+    if (count === 0) {
+      return '';
+    }
+    if (getRoleName(await readRole(this.a11y, ref)) === 'password text') {
+      return null;
+    }
+    const value = await this.getText(ref, count);
+    // GTK also exposes masked entries as text and list items. Cover its default masks and fallback.
+    return value.length < count || /^([●•✱✺*])\1*$/u.test(value) ? null : value;
   }
 
   /** @returns The whole text of an element that implements the `Text` interface */
@@ -130,6 +134,16 @@ export class AtspiSession {
   /** @returns Whether the element took the keyboard focus */
   async grabFocus(ref: ObjectRef): Promise<boolean> {
     return await grabFocus(this.a11y, ref);
+  }
+
+  /** @returns Whether the element already has keyboard focus in its active window */
+  async hasKeyboardFocus(appRef: ObjectRef, ref: ObjectRef): Promise<boolean> {
+    const {states} = await readDetails(this.a11y, ref, {states: true, props: false, interfaces: false});
+    if (!states.includes('focused')) {
+      return false;
+    }
+    const window = await this.findWindowOf(appRef, ref);
+    return !!window?.active && !window.minimized;
   }
 
   /** @returns The text of the element, or its accessible name if it has no `Text` interface */

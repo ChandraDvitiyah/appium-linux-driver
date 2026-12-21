@@ -162,7 +162,15 @@ export const ROLE = {
   passwordText: 40,
   text: 61,
 } as const;
-export const STATE = {enabled: 8, focused: 12, sensitive: 24, showing: 25, visible: 30, selected: 23} as const;
+export const STATE = {
+  active: 1,
+  enabled: 8,
+  focused: 12,
+  sensitive: 24,
+  showing: 25,
+  visible: 30,
+  selected: 23,
+} as const;
 
 /** A small calculator-like app: frame > panel > [7, +] buttons and a display label */
 export function createCalculatorApp(): FakeNode[] {

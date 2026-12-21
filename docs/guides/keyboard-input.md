@@ -11,13 +11,17 @@ the commands fail with `unsupported operation` and the reason.
 
 `setValue` (Send Keys) appends text to an editable element. When AT-SPI reports a character count of zero,
 the driver can set plain text directly, even in a password field that refuses keyboard focus.
+Qt 6.9 and later can report zero for a nonempty `QLineEdit` in `NoEcho` mode because its displayed text is empty.
+In that case Send Keys may insert text at the start. Use keyboard actions to move to the end and type instead.
 
 For nonempty fields, the driver uses the native helper if the role is `password text` or the text consists
 entirely of one of GTK's usual mask characters (`●`, `•`, `✱`, `✺` or `*`). A custom mask on another role
-may be indistinguishable from ordinary text.
+may be indistinguishable from ordinary text. The driver avoids reading back nonempty password fields even
+on GTK versions that expose their contents, since other toolkits can return a custom mask for the same role.
 
 The driver also uses the helper if it cannot read the existing text reliably or the element refuses an update.
-Before typing, it checks that the element took the focus and fails with `element not interactable` otherwise.
+If the toolkit refuses to give the element focus (as GTK 4 can), the driver types only when the element
+already has focus in the active window. Otherwise it fails with `element not interactable`.
 Send Keys moves the caret to the end before typing. The fallback for `clear` selects all and deletes.
 
 The text may hold the [W3C special keys](https://www.w3.org/TR/webdriver/#keyboard-actions), such as `` (Enter):

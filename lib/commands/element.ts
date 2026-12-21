@@ -91,20 +91,7 @@ export async function setValue(this: LinuxDriver, text: string, elementId: strin
   const typeAtEnd = async () => await this.helper.appendText(text);
   const current = await runGuarded(async () => {
     try {
-      if (containsSpecialKeys(text)) {
-        return null;
-      }
-      // An empty field has no prefix to preserve, even when GTK refuses GrabFocus.
-      const count = await atspi.getCharacterCount(ref);
-      if (count === 0) {
-        return '';
-      }
-      if (await atspi.isPasswordText(ref)) {
-        return null;
-      }
-      const value = await atspi.getText(ref, count);
-      // GTK also exposes masked entries as text and list items. Cover its default masks and fallback.
-      return value.length < count || /^([●•✱✺*])\1*$/u.test(value) ? null : value;
+      return containsSpecialKeys(text) ? null : await atspi.readAppendableText(ref);
     } catch (err) {
       if (isGoneError(err)) {
         throw err;
@@ -219,20 +206,26 @@ async function replaceText(
     return await atspi.setTextContents(ref, text).catch(rethrowIfGone(() => false));
   });
   if (!ok) {
-    await typeWithHelper(focused, typeInstead);
+    await focusAndType(driver, elementId, typeInstead, focused);
   }
 }
 
-/** Focuses the element and types without trying AT-SPI first */
-async function focusAndType(driver: LinuxDriver, elementId: string, type: () => Promise<void>): Promise<void> {
-  const {atspi} = driver.requireApp();
+/**
+ * Types only into the intended field. Reuse the focus attempt from replaceText when it already tried.
+ * GTK 4 can refuse GrabFocus even when the element has focus in the active window.
+ */
+async function focusAndType(
+  driver: LinuxDriver,
+  elementId: string,
+  type: () => Promise<void>,
+  grabbed?: boolean,
+): Promise<void> {
+  const {atspi, appRef} = driver.requireApp();
   const ref = driver.elements.resolve(elementId);
-  const focused = await runGuarded(async () => await atspi.grabFocus(ref).catch(rethrowIfGone(() => false)));
-  await typeWithHelper(focused, type);
-}
-
-/** Types into the focused element; without the focus the keys would go to another window */
-async function typeWithHelper(focused: boolean, type: () => Promise<void>): Promise<void> {
+  const focused = await runGuarded(async () => {
+    const accepted = grabbed ?? (await atspi.grabFocus(ref).catch(rethrowIfGone(() => false)));
+    return accepted || (await atspi.hasKeyboardFocus(appRef, ref).catch(rethrowIfGone(() => false)));
+  });
   if (!focused) {
     throw new errors.ElementNotInteractableError(
       'AT-SPI cannot safely update the text and the element cannot take the keyboard focus, so typing would reach another element',
