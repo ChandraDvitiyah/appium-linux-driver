@@ -1,3 +1,9 @@
+## [1.3.1](https://github.com/appium/appium-linux-driver/compare/v1.3.0...v1.3.1) (2026-12-21)
+
+### Bug Fixes
+
+* measure intervals with the monotonic clock, wait with asyncbox utils ([#55](https://github.com/appium/appium-linux-driver/issues/55)) ([de02543](https://github.com/appium/appium-linux-driver/commit/de02543d966645d76d5b0cec4b2546dabee553af))
+
 ## [1.3.0](https://github.com/appium/appium-linux-driver/compare/v1.2.0...v1.3.0) (2026-12-21)
 
 ### Features
