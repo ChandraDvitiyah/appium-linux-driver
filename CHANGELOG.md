@@ -1,3 +1,9 @@
+## [1.3.3](https://github.com/appium/appium-linux-driver/compare/v1.3.2...v1.3.3) (2026-12-21)
+
+### Bug Fixes
+
+* evaluate XPath in a child process with memory and time limits ([#57](https://github.com/appium/appium-linux-driver/issues/57)) ([5ce6bef](https://github.com/appium/appium-linux-driver/commit/5ce6befa06b63b10cfaee180efb3006071053665))
+
 ## [1.3.2](https://github.com/appium/appium-linux-driver/compare/v1.3.1...v1.3.2) (2026-12-21)
 
 ### Bug Fixes
