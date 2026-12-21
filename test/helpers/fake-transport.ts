@@ -15,6 +15,8 @@ export interface FakeNode {
   text?: string;
   /** Names of the `Action` interface; the interface is missing when unset */
   actions?: string[];
+  /** DoAction answers false */
+  failsActions?: boolean;
   /** GrabFocus answers false */
   refusesFocus?: boolean;
   /** Makes every call to this node fail with the given message */
@@ -123,7 +125,7 @@ export class FakeTransport implements AtspiTransport {
         return this.requireIface(node, 'actions')[Number(body?.[0])] as T;
       case 'org.a11y.atspi.Action.DoAction':
         this.requireIface(node, 'actions');
-        return true as T;
+        return !node.failsActions as T;
       case 'org.a11y.atspi.Text.GetText': {
         // GTK 4.18 clamps negative end offsets to zero. Offsets count characters, not UTF-16 units.
         const chars = Array.from(this.requireIface(node, 'text'));

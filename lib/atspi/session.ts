@@ -1,3 +1,4 @@
+import {XPathRunner} from '../locators/index.js';
 import {findApplication, listApplications, waitForApplication, waitForStableTree} from './app.js';
 import type {AppInfo} from './app.js';
 import {
@@ -9,7 +10,7 @@ import {
   readElementText,
 } from './attributes.js';
 import {clickViaAction, getCharacterCount, getExtents, getText, grabFocus, setTextContents} from './element-ops.js';
-import type {Rect} from './element-ops.js';
+import type {ClickResult, Rect} from './element-ops.js';
 import {prepareLookup, readPageSource} from './lookup.js';
 import type {LookupOptions, LookupScope} from './lookup.js';
 import {getRoleName} from './roles.js';
@@ -24,6 +25,8 @@ import type {WindowInfo} from './windows.js';
  * the session and the opaque references to accessible objects, and never see how they are talked to.
  */
 export class AtspiSession {
+  private readonly xpath = new XPathRunner();
+
   /**
    * @param a11y - Calls on the AT-SPI bus
    * @param session - Calls on the session bus
@@ -44,6 +47,7 @@ export class AtspiSession {
 
   /** Closes the connections; the session cannot be used afterwards */
   close(): void {
+    this.xpath.close();
     this.a11y.close();
     this.session.close();
   }
@@ -79,7 +83,7 @@ export class AtspiSession {
     selector: string,
     options: LookupOptions = {},
   ): (scope: LookupScope) => Promise<ObjectRef[]> {
-    return prepareLookup(this.a11y, strategy, selector, options);
+    return prepareLookup(this.a11y, this.xpath, strategy, selector, options);
   }
 
   /** @see readPageSource */
@@ -102,8 +106,8 @@ export class AtspiSession {
     return await getExtents(this.a11y, ref, coordType);
   }
 
-  /** @returns The name of the click-like action that was run, or null if the element has none */
-  async clickViaAction(ref: ObjectRef): Promise<string | null> {
+  /** @returns The click-like action that was run, or null if the element has none */
+  async clickViaAction(ref: ObjectRef): Promise<ClickResult | null> {
     return await clickViaAction(this.a11y, ref);
   }
 
