@@ -78,20 +78,32 @@ export async function click(this: LinuxDriver, elementId: string): Promise<void>
 
 /**
  * Appends text to an editable element, as the W3C Send Keys command does. If AT-SPI cannot read or update the
- * current text, or the input holds special keys such as Enter, the native helper types it instead.
+ * current text, the field is a password, or the input holds special keys such as Enter, the native helper types it instead.
  *
  * @param text - The text to type, which may hold W3C special keys
  * @param elementId - The element to update
- * @throws {errors.UnsupportedOperationError} If the element refuses AT-SPI text updates and the helper cannot type
+ * @throws {errors.UnsupportedOperationError} If AT-SPI cannot safely append the text and the helper cannot type
  */
 export async function setValue(this: LinuxDriver, text: string, elementId: string): Promise<void> {
   const {atspi} = this.requireApp();
   const ref = this.elements.resolve(elementId);
   const typeAtEnd = async () => await this.helper.appendText(text);
-  // Replacing the contents is safe only after a successful read, including a read of an empty string.
-  const current = containsSpecialKeys(text)
-    ? null
-    : await runGuarded(async () => await atspi.getText(ref).catch(rethrowIfGone(() => null)));
+  const current = await runGuarded(async () => {
+    try {
+      // A password field may return a mask even when GetText succeeds. Never write that mask back.
+      if (containsSpecialKeys(text) || (await atspi.isPasswordText(ref))) {
+        return null;
+      }
+      return await atspi.getText(ref);
+    } catch (err) {
+      if (isGoneError(err)) {
+        throw err;
+      }
+      const reason = err instanceof Error ? err.message : String(err);
+      this.log.debug(`Cannot read the field via AT-SPI, falling back to typing: ${reason}`);
+      return null;
+    }
+  });
   if (current === null) {
     await focusAndType(this, elementId, typeAtEnd);
     return;
@@ -213,7 +225,7 @@ async function focusAndType(driver: LinuxDriver, elementId: string, type: () => 
 async function typeWithHelper(focused: boolean, type: () => Promise<void>): Promise<void> {
   if (!focused) {
     throw new errors.ElementNotInteractableError(
-      'The element refuses AT-SPI text updates and cannot take the keyboard focus, so typing would reach another element',
+      'AT-SPI cannot safely update the text and the element cannot take the keyboard focus, so typing would reach another element',
     );
   }
   try {
@@ -221,8 +233,7 @@ async function typeWithHelper(focused: boolean, type: () => Promise<void>): Prom
   } catch (e) {
     if (e instanceof errors.UnsupportedOperationError) {
       throw new errors.UnsupportedOperationError(
-        `The element refuses AT-SPI text updates (typical for Chromium/Electron) and the native helper cannot type ` +
-          `instead: ${e.message}`,
+        `AT-SPI cannot safely update the text and the native helper cannot type instead: ${e.message}`,
       );
     }
     throw e;

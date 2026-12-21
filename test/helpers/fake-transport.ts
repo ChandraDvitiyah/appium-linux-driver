@@ -146,7 +146,15 @@ export class FakeTransport implements AtspiTransport {
 }
 
 // Role ids and state bits used by the tests (see lib/atspi/roles.ts and states.ts)
-export const ROLE = {application: 75, frame: 23, panel: 39, pushButton: 43, label: 29, text: 61} as const;
+export const ROLE = {
+  application: 75,
+  frame: 23,
+  panel: 39,
+  pushButton: 43,
+  label: 29,
+  passwordText: 40,
+  text: 61,
+} as const;
 export const STATE = {enabled: 8, focused: 12, sensitive: 24, showing: 25, visible: 30, selected: 23} as const;
 
 /** A small calculator-like app: frame > panel > [7, +] buttons and a display label */

@@ -12,8 +12,10 @@ import {clickViaAction, getExtents, getText, grabFocus, setTextContents} from '.
 import type {Rect} from './element-ops.js';
 import {prepareLookup, readPageSource} from './lookup.js';
 import type {LookupOptions, LookupScope} from './lookup.js';
+import {getRoleName} from './roles.js';
 import {connectAtspi, enableAccessibility} from './transport.js';
 import type {AtspiTransport, ObjectRef} from './transport.js';
+import {readRole} from './walker.js';
 import {findWindowOf, listWindows} from './windows.js';
 import type {WindowInfo} from './windows.js';
 
@@ -103,6 +105,11 @@ export class AtspiSession {
   /** @returns The name of the click-like action that was run, or null if the element has none */
   async clickViaAction(ref: ObjectRef): Promise<string | null> {
     return await clickViaAction(this.a11y, ref);
+  }
+
+  /** @returns Whether the field can expose a mask instead of its contents */
+  async isPasswordText(ref: ObjectRef): Promise<boolean> {
+    return getRoleName(await readRole(this.a11y, ref)) === 'password text';
   }
 
   /** @returns The whole text of an element that implements the `Text` interface */

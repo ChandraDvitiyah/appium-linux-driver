@@ -281,6 +281,28 @@ describe('typing instead of AT-SPI', () => {
     ]);
   });
 
+  it('appends with the helper without reading or writing back a password mask', async () => {
+    const helper = new FakeHelper();
+    const field = {path: '/masked', role: ROLE.passwordText, text: '●●●', interfaces: ['Text', 'EditableText']};
+    const driver = createDriver(helper, [field]);
+    let reads = 0;
+    driver.atspi!.getText = async () => {
+      reads++;
+      return field.text;
+    };
+
+    await driver.setValue('Z', driver.elements.register(createRef(field.path)));
+    assert.equal(field.text, '●●●');
+    assert.equal(reads, 0);
+    assert.deepEqual(helper.requests, [
+      'input.key 29 true',
+      'input.key 107 true',
+      'input.key 107 false',
+      'input.key 29 false',
+      'input.type Z',
+    ]);
+  });
+
   it('types at the end without replacing a writable field when reading its text fails', async () => {
     const helper = new FakeHelper();
     const {driver, field, id} = createUnreadableField(helper);
@@ -299,7 +321,7 @@ describe('typing instead of AT-SPI', () => {
   it('leaves the field intact when neither reading nor typing is possible', async () => {
     const helper = new FakeHelper(new HelperRequestError('no input', ERROR_UNAVAILABLE));
     const {driver, field, id} = createUnreadableField(helper);
-    await assert.rejects(driver.setValue('Z', id), /no input/);
+    await assert.rejects(driver.setValue('Z', id), /cannot safely update.*no input/s);
     assert.equal(field.text, 'abc');
   });
 
@@ -369,7 +391,7 @@ describe('typing instead of AT-SPI', () => {
     const driver = createDriver(helper);
     await assert.rejects(
       async () => await driver.setValue('x', driver.elements.register(createRef('/stubborn'))),
-      /refuses AT-SPI text updates.*no way to inject input/s,
+      /cannot safely update.*no way to inject input/s,
     );
   });
 });
