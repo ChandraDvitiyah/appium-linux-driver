@@ -14,6 +14,9 @@ refuses an update, the driver focuses the element, moves the caret to the end an
 and deletes. Before it types into an element, the driver checks that the element took the focus, and fails with
 `element not interactable` otherwise.
 
+For elements with the AT-SPI `password text` role, Send Keys always types at the end through the native helper.
+This keeps the driver from replacing the contents with mask characters returned by the application.
+
 The text may hold the [W3C special keys](https://www.w3.org/TR/webdriver/#keyboard-actions), such as `` (Enter):
 then the text is always typed, never set. A modifier (Shift, Control, Alt, Meta) stays held until the NULL key ``
 or the end of the text. A special key that does not exist is refused before anything is typed.
