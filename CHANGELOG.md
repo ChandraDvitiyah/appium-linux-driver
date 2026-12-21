@@ -1,3 +1,9 @@
+## [1.3.0](https://github.com/appium/appium-linux-driver/compare/v1.2.0...v1.3.0) (2026-12-21)
+
+### Features
+
+* add closeWindow ([#54](https://github.com/appium/appium-linux-driver/issues/54)) ([d1d64a4](https://github.com/appium/appium-linux-driver/commit/d1d64a49f5aa1fb58d926b214aa26af4cef46006))
+
 ## [1.2.0](https://github.com/appium/appium-linux-driver/compare/v1.1.0...v1.2.0) (2026-12-20)
 
 ### Features
