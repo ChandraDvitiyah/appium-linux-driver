@@ -1,3 +1,9 @@
+## [1.4.0](https://github.com/appium/appium-linux-driver/compare/v1.3.4...v1.4.0) (2026-12-22)
+
+### Features
+
+* add the elementsCacheOverflowPolicy setting ([#61](https://github.com/appium/appium-linux-driver/issues/61)) ([e4c7dd9](https://github.com/appium/appium-linux-driver/commit/e4c7dd97a82c482e27ea43bd0a691dcbbdbfafe2))
+
 ## [1.3.4](https://github.com/appium/appium-linux-driver/compare/v1.3.3...v1.3.4) (2026-12-21)
 
 ### Bug Fixes
