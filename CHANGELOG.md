@@ -1,3 +1,9 @@
+## [1.4.1](https://github.com/appium/appium-linux-driver/compare/v1.4.0...v1.4.1) (2026-12-24)
+
+### Performance Improvements
+
+* stop XPath evaluation at the first match for findElement ([#62](https://github.com/appium/appium-linux-driver/issues/62)) ([7737aac](https://github.com/appium/appium-linux-driver/commit/7737aacf67c84ebcd7e3068925cfd01cac85a751))
+
 ## [1.4.0](https://github.com/appium/appium-linux-driver/compare/v1.3.4...v1.4.0) (2026-12-22)
 
 ### Features
