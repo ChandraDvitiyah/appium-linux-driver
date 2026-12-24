@@ -1,3 +1,11 @@
+## [1.4.2](https://github.com/appium/appium-linux-driver/compare/v1.4.1...v1.4.2) (2026-12-24)
+
+### Miscellaneous Chores
+
+* **deps:** bump async-io from 2.6.0 to 2.7.0 in /native ([#67](https://github.com/appium/appium-linux-driver/issues/67)) ([43064b6](https://github.com/appium/appium-linux-driver/commit/43064b6fddb518ae697e686110bd34b4f1c9f5f4))
+* **deps:** bump base64 from 0.22.1 to 0.23.1 in /native ([#63](https://github.com/appium/appium-linux-driver/issues/63)) ([05546be](https://github.com/appium/appium-linux-driver/commit/05546be06de48c974a5e7bcec95e09ce009a55cc))
+* **deps:** bump libloading from 0.8.9 to 0.9.1 in /native ([#64](https://github.com/appium/appium-linux-driver/issues/64)) ([7aaa7bb](https://github.com/appium/appium-linux-driver/commit/7aaa7bb3aecb164900df11cd17ae651b6d52f8bb))
+
 ## [1.4.1](https://github.com/appium/appium-linux-driver/compare/v1.4.0...v1.4.1) (2026-12-24)
 
 ### Performance Improvements
