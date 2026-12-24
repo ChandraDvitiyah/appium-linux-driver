@@ -62,7 +62,7 @@ describe('findElOrEls', () => {
     await rejected(
       'xpath',
       'count(//*)',
-      /^Invalid 'xpath' locator 'count\(\/\/\*\)': The expression must select nodes/,
+      /^Invalid 'xpath' locator 'count\(\/\/\*\)': The expression must select elements/,
     );
   });
 
