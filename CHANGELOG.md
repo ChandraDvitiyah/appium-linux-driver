@@ -1,3 +1,9 @@
+## [1.4.3](https://github.com/appium/appium-linux-driver/compare/v1.4.2...v1.4.3) (2026-12-24)
+
+### Miscellaneous Chores
+
+* auto-merge non-breaking Cargo updates and upgrade jpeg-encoder ([#68](https://github.com/appium/appium-linux-driver/issues/68)) ([fedbebb](https://github.com/appium/appium-linux-driver/commit/fedbebb18314624296208a7eae2f71d1bc8fd0f2))
+
 ## [1.4.2](https://github.com/appium/appium-linux-driver/compare/v1.4.1...v1.4.2) (2026-12-24)
 
 ### Miscellaneous Chores
