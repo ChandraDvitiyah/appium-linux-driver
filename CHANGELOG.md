@@ -1,3 +1,9 @@
+## [1.4.4](https://github.com/appium/appium-linux-driver/compare/v1.4.3...v1.4.4) (2026-12-25)
+
+### Miscellaneous Chores
+
+* **deps:** bump png from 0.17.16 to 0.18.1 in /native ([#66](https://github.com/appium/appium-linux-driver/issues/66)) ([cb24fad](https://github.com/appium/appium-linux-driver/commit/cb24fad89dd4dedea6a170d1abff0f802effa227))
+
 ## [1.4.3](https://github.com/appium/appium-linux-driver/compare/v1.4.2...v1.4.3) (2026-12-24)
 
 ### Miscellaneous Chores
