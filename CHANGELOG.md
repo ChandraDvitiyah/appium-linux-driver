@@ -1,3 +1,9 @@
+## [1.4.5](https://github.com/appium/appium-linux-driver/compare/v1.4.4...v1.4.5) (2026-12-25)
+
+### Performance Improvements
+
+* read only the node data that is needed ([#69](https://github.com/appium/appium-linux-driver/issues/69)) ([fdc605c](https://github.com/appium/appium-linux-driver/commit/fdc605c5a2837cdd29110bd35c11114a980ebda0))
+
 ## [1.4.4](https://github.com/appium/appium-linux-driver/compare/v1.4.3...v1.4.4) (2026-12-25)
 
 ### Miscellaneous Chores
