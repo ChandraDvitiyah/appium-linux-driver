@@ -16,8 +16,8 @@ import type {LookupOptions, LookupScope} from './lookup.js';
 import {getRoleName} from './roles.js';
 import {connectAtspi, enableAccessibility} from './transport.js';
 import type {AtspiTransport, ObjectRef} from './transport.js';
-import {readDetails, readRole} from './walker.js';
-import {findWindowOf, listWindows} from './windows.js';
+import {readRole} from './walker.js';
+import {findWindowOf, hasKeyboardFocus, listWindows} from './windows.js';
 import type {WindowInfo} from './windows.js';
 
 /**
@@ -142,12 +142,7 @@ export class AtspiSession {
 
   /** @returns Whether the element already has keyboard focus in its active window */
   async hasKeyboardFocus(appRef: ObjectRef, ref: ObjectRef): Promise<boolean> {
-    const {states} = await readDetails(this.a11y, ref, {states: true, props: false, interfaces: false});
-    if (!states.includes('focused')) {
-      return false;
-    }
-    const window = await this.findWindowOf(appRef, ref);
-    return !!window?.active && !window.minimized;
+    return await hasKeyboardFocus(this.a11y, appRef, ref);
   }
 
   /** @returns The text of the element, or its accessible name if it has no `Text` interface */

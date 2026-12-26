@@ -1,6 +1,6 @@
 [package]
 name = "appium-linux-streamer"
-version = "1.3.4"
+version = "1.4.5"
 edition = "2021"
 rust-version = "1.89"
 description = "Streams the screen of appium-linux-driver as JPEG pictures or H.264 video, through PipeWire; a separate binary so that the helper needs no libpipewire"
@@ -14,10 +14,10 @@ path = "src/main.rs"
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-base64 = "0.22"
-jpeg-encoder = { version = "=0.6.0", features = ["simd"] }
+base64 = "0.23"
+jpeg-encoder = { version = "0.7.1", features = ["simd"] }
 # Loads the encoder libraries of the host, which are not shipped
-libloading = "0.8"
+libloading = "0.9"
 # Bindings only: the library is loaded from the host at run time (see `openh264.rs`), and nothing of it is compiled in
 openh264-sys2 = { version = "0.9", default-features = false, features = ["libloading"] }
 

@@ -10,12 +10,15 @@ export const MAX_REGISTERED_ELEMENTS = 10_000;
 
 /** Session-scoped, size-limited mapping between WebDriver element ids and accessible objects */
 export class ElementRegistry {
+  /** How many elements are remembered before the least recently used ones are evicted */
+  readonly maxSize: number;
   private readonly byId: LRUCache<string, ObjectRef>;
   // Reverse index; `byId`'s dispose hook removes its entries, so it never outgrows `byId`
   private readonly byRef = new Map<string, string>();
 
   /** @param maxSize - How many elements to remember before the least recently used ones are evicted */
   constructor(maxSize: number = MAX_REGISTERED_ELEMENTS) {
+    this.maxSize = maxSize;
     this.byId = new LRUCache<string, ObjectRef>({
       max: maxSize,
       // Keeps the reverse index in step with every removal: eviction, clear and overwrite
@@ -39,6 +42,30 @@ export class ElementRegistry {
     this.byRef.set(key, id);
     this.byId.set(id, ref);
     return id;
+  }
+
+  /**
+   * Registers a batch so that its first elements are evicted last: they are the most likely to be used.
+   *
+   * @param refs - The matches of a lookup, at most `maxSize` of them
+   * @returns The element ids, in the order of `refs`
+   */
+  registerAll(refs: ObjectRef[]): string[] {
+    const ids: string[] = Array.from({length: refs.length});
+    for (let i = refs.length - 1; i >= 0; i--) {
+      ids[i] = this.register(refs[i]);
+    }
+    return ids;
+  }
+
+  /**
+   * Matches beyond `maxSize` would evict the ids of the first ones before they are returned.
+   *
+   * @param refs - All matches of a lookup
+   * @returns The first matches, as many as fit, and whether some were left out
+   */
+  takeFitting(refs: ObjectRef[]): {refs: ObjectRef[]; overflow: boolean} {
+    return refs.length <= this.maxSize ? {refs, overflow: false} : {refs: refs.slice(0, this.maxSize), overflow: true};
   }
 
   /**

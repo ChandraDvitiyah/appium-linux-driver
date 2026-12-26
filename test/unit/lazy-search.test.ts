@@ -358,13 +358,27 @@ describe('searchTree reads', () => {
 
   it('a value of the right kind for every property of the schema', async () => {
     const warnings: string[] = [];
+    const conditions = {string: "== 'x'", list: "CONTAINS 'x'", boolean: '== TRUE'};
     for (const [property, kind] of ELEMENT_PROPERTIES) {
-      const text =
-        kind === 'string' ? `${property} == 'x'` : kind === 'list' ? `${property} CONTAINS 'x'` : `${property} == TRUE`;
-      const query = buildLazyQuery('-linux predicate string', text)!;
+      const query = buildLazyQuery('-linux predicate string', `${property} ${conditions[kind]}`)!;
       await searchTree(new FakeTransport(createNestedApp()), root, query, {onWarning: (m) => warnings.push(m)});
     }
     assert.deepEqual(warnings, []);
+  });
+});
+
+describe('searchTree where a toolkit lacks a property, as older Qt lacks the id', () => {
+  it('does not ask for the role to tell a missing property from a gone object', async () => {
+    const t = new FakeTransport(createCalculatorApp(), 'object', true);
+    const call = t.call.bind(t);
+    t.call = async <T>(...args: Parameters<FakeTransport['call']>) => {
+      if (args[5]?.[1] === 'AccessibleId') {
+        throw new Error('Interface org.a11y.atspi.Accessible was not found in object /x');
+      }
+      return await call<T>(...args);
+    };
+    assert.deepEqual(await search(t, 'id', 'calc_7_button'), []);
+    assert.equal(countCalls(t, 'GetRole'), 0);
   });
 });
 

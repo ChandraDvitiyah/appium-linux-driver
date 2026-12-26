@@ -11,7 +11,7 @@ import type {
   TimeoutValue,
   W3CDriverCaps,
 } from '@appium/types';
-import {BaseDriver, errors} from 'appium/driver.js';
+import {BaseDriver, DeviceSettings, errors} from 'appium/driver.js';
 
 import {
   AppManager,
@@ -79,6 +79,7 @@ import type {LinuxConstraints} from './constraints.js';
 import {ElementRegistry} from './element-registry.js';
 import {executeMethodMap} from './execute-method-map.js';
 import {HelperManager, ScreenStreamer, createHelperLauncher, createStreamerLauncher} from './helper/index.js';
+import {DEFAULT_SETTINGS, validateSetting} from './settings.js';
 import {MEDIA_STREAM_BIDI_EVENTS, MediaStreamSession} from './streams/index.js';
 import {WEBVIEW_PROXY_AVOID_LIST, WebViewSession} from './webviews/index.js';
 
@@ -135,6 +136,7 @@ export class LinuxDriver
     super(opts);
     this.desiredCapConstraints = structuredClone(LINUX_CONSTRAINTS);
     this.locatorStrategies = [...SUPPORTED_STRATEGIES];
+    this.settings = new DeviceSettings({...DEFAULT_SETTINGS}, async (name, value) => validateSetting(name, value));
   }
 
   /** @returns The BiDi socket of Chromedriver while a web view is selected and `chromedriverForwardBiDi` is set, else null */

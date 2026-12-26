@@ -359,6 +359,55 @@ describe('typing instead of AT-SPI', () => {
     });
   }
 
+  for (const [item, view] of [
+    ['tableCell', 'table'],
+    ['listItem', 'list'],
+    ['treeItem', 'tree'],
+  ] as const) {
+    it(`requires the ${view} to have focus before typing in its current ${item}`, async () => {
+      const helper = new FakeHelper();
+      const container: FakeNode = {path: '/view', role: ROLE[view], children: ['/item']};
+      const driver = createDriver(helper, [
+        {path: '/root', role: ROLE.application, children: ['/top']},
+        {path: '/top', role: ROLE.frame, stateBits: [STATE.active], children: ['/view', '/edit']},
+        {path: '/edit', role: ROLE.text, stateBits: [STATE.focused]},
+        container,
+        {path: '/item', role: ROLE[item], stateBits: [STATE.focused], refusesFocus: true},
+      ]);
+      const id = driver.elements.register(createRef('/item'));
+      await assert.rejects(driver.clear(id), /cannot take the keyboard focus/);
+      await assert.rejects(driver.setValue('Z', id), /cannot take the keyboard focus/);
+      assert.deepEqual(helper.requests, []);
+      container.stateBits = [STATE.focused];
+      await driver.setValue('Z', id);
+      assert.equal(helper.requests.at(-1), 'input.type Z');
+    });
+  }
+
+  it('waits for asynchronous focus under an active filler and rejects it once minimized', async () => {
+    const helper = new FakeHelper();
+    const top: FakeNode = {path: '/top', role: ROLE.filler, stateBits: [STATE.active], children: ['/field']};
+    const field: FakeNode = {path: '/field', role: ROLE.label};
+    const driver = createDriver(helper, [{path: '/root', role: ROLE.application, children: ['/top']}, top, field]);
+    const atspi = driver.atspi!;
+    const check = atspi.hasKeyboardFocus.bind(atspi);
+    let attempts = 0;
+    atspi.hasKeyboardFocus = async (app, ref) => {
+      if (++attempts === 2) {
+        field.stateBits = [STATE.focused];
+      }
+      return await check(app, ref);
+    };
+    const id = driver.elements.register(createRef('/field'));
+    await driver.setValue('Z', id);
+    assert.equal(attempts, 2);
+    assert.equal(helper.requests.at(-1), 'input.type Z');
+    const count = helper.requests.length;
+    top.stateBits = [STATE.active, STATE.iconified];
+    await assert.rejects(driver.clear(id), /cannot take the keyboard focus/);
+    assert.equal(helper.requests.length, count);
+  });
+
   it('refuses to type or clear in a background window even when GrabFocus succeeds', async () => {
     const helper = new FakeHelper();
     const field = {path: '/stubborn', role: ROLE.label};

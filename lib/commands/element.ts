@@ -1,6 +1,7 @@
 import type {Element} from '@appium/types';
 import {errors} from 'appium/driver.js';
 import {util} from 'appium/support.js';
+import {ConditionUnmetError, waitForCondition} from 'asyncbox';
 
 import {CoordType, isGoneError} from '../atspi/index.js';
 import type {Rect} from '../atspi/index.js';
@@ -232,8 +233,20 @@ async function focusAndType(
     if (!focusAttempted) {
       await atspi.grabFocus(ref).catch(rethrowIfGone(() => false));
     }
-    // Even a successful GrabFocus may only move focus within a background window.
-    return await atspi.hasKeyboardFocus(appRef, ref).catch(rethrowIfGone(() => false));
+    // Chromium may acknowledge the request before its renderer applies focus.
+    // Even a successful request can leave focus inside a background window.
+    try {
+      await waitForCondition(async () => await atspi.hasKeyboardFocus(appRef, ref).catch(rethrowIfGone(() => false)), {
+        waitMs: 250,
+        intervalMs: 25,
+      });
+      return true;
+    } catch (e) {
+      if (!ConditionUnmetError.is(e)) {
+        throw e;
+      }
+      return false;
+    }
   });
   if (!focused) {
     throw new errors.ElementNotInteractableError(
