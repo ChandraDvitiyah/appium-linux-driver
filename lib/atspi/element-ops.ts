@@ -96,8 +96,25 @@ export async function getCharacterCount(t: AtspiTransport, ref: ObjectRef): Prom
 
 /** @returns The whole text of an element that implements the `Text` interface */
 export async function getText(t: AtspiTransport, ref: ObjectRef, count?: number): Promise<string> {
-  // GTK 4.18 clamps an end offset of -1 to zero, even for nonempty entries.
-  return await call<string>(t, ref, 'Text', 'GetText', 'ii', [0, count ?? (await getCharacterCount(t, ref))]);
+  const read = async (end: number) => await call<string>(t, ref, 'Text', 'GetText', 'ii', [0, end]);
+  if (count !== undefined) {
+    return await read(count);
+  }
+  const text = await read(-1);
+  if (text !== '') {
+    return text;
+  }
+  // GTK 4.18 clamps -1 to zero. Keep the successful read if CharacterCount is unavailable.
+  let end: number;
+  try {
+    end = await getCharacterCount(t, ref);
+  } catch (e) {
+    if (isGoneError(e)) {
+      throw e;
+    }
+    return text;
+  }
+  return end ? await read(end) : text;
 }
 
 /** @returns Whether the element accepted the new text (`EditableText` interface) */

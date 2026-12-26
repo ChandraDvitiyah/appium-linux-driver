@@ -24,9 +24,18 @@ function createDriver(helper: FakeHelper, nodes: FakeNode[] = APP): LinuxDriver 
   return driver;
 }
 
+function createFocusedDriver(helper: FakeHelper, field: FakeNode, active = true): LinuxDriver {
+  field.stateBits = [STATE.focused];
+  return createDriver(helper, [
+    {path: '/root', role: ROLE.application, children: ['/frame']},
+    {path: '/frame', role: ROLE.frame, stateBits: active ? [STATE.active] : [], children: [field.path]},
+    field,
+  ]);
+}
+
 function createUnreadableField(helper: FakeHelper) {
   const field = {path: '/field', role: ROLE.text, text: 'abc', interfaces: ['Text', 'EditableText']};
-  const driver = createDriver(helper, [field]);
+  const driver = createFocusedDriver(helper, field);
   driver.atspi!.getText = async () => {
     throw new Error('read failed');
   };
@@ -271,7 +280,7 @@ describe('W3C actions', () => {
 describe('typing instead of AT-SPI', () => {
   it('types into an element that refuses AT-SPI text updates', async () => {
     const helper = new FakeHelper();
-    const driver = createDriver(helper);
+    const driver = createFocusedDriver(helper, {path: '/stubborn', role: ROLE.label});
     await driver.setValue('cd', driver.elements.register(createRef('/stubborn')));
     assert.deepEqual(helper.requests, [
       'input.key 29 true',
@@ -285,7 +294,7 @@ describe('typing instead of AT-SPI', () => {
   it('appends with the helper without reading or writing back a password mask', async () => {
     const helper = new FakeHelper();
     const field = {path: '/masked', role: ROLE.passwordText, text: '●●●', interfaces: ['Text', 'EditableText']};
-    const driver = createDriver(helper, [field]);
+    const driver = createFocusedDriver(helper, field);
     let reads = 0;
     driver.atspi!.getText = async () => {
       reads++;
@@ -350,6 +359,16 @@ describe('typing instead of AT-SPI', () => {
     });
   }
 
+  it('refuses to type or clear in a background window even when GrabFocus succeeds', async () => {
+    const helper = new FakeHelper();
+    const field = {path: '/stubborn', role: ROLE.label};
+    const driver = createFocusedDriver(helper, field, false);
+    const id = driver.elements.register(createRef(field.path));
+    await assert.rejects(driver.setValue('Z', id), /cannot take the keyboard focus/);
+    await assert.rejects(driver.clear(id), /cannot take the keyboard focus/);
+    assert.deepEqual(helper.requests, []);
+  });
+
   it('never types into another window when a nonempty password field refuses focus', async () => {
     const helper = new FakeHelper();
     const field = {path: '/masked', role: ROLE.passwordText, text: '●', refusesFocus: true};
@@ -370,7 +389,7 @@ describe('typing instead of AT-SPI', () => {
     it(`does not write back a mask of ${mask} for role ${role}`, async () => {
       const helper = new FakeHelper();
       const field = {path: '/masked', role, text: mask, interfaces: ['Text', 'EditableText']};
-      const driver = createDriver(helper, [field]);
+      const driver = createFocusedDriver(helper, field);
       await driver.setValue('Z', driver.elements.register(createRef(field.path)));
       assert.equal(field.text, mask);
       assert.equal(helper.requests.at(-1), 'input.type Z');
@@ -389,12 +408,29 @@ describe('typing instead of AT-SPI', () => {
       return await request<T>(method, params);
     };
     const field = {path: '/masked', role: ROLE.passwordText, text: '●'};
-    const driver = createDriver(helper, [field]);
+    const driver = createFocusedDriver(helper, field);
     await assert.rejects(driver.setValue('é', driver.elements.register(createRef(field.path))), {
       name: 'InvalidArgumentError',
       message: `cannot type '…': ${advice} (helper error ${ERROR_INVALID_PARAMS})`,
     });
   });
+
+  for (const text of ['abc', '']) {
+    it(`reads "${text}" when CharacterCount is unsupported`, async () => {
+      const fake = new FakeTransport([]);
+      const calls: string[] = [];
+      fake.call = async <T>(_dest: string, _path: string, _iface: string, member: string): Promise<T> => {
+        calls.push(member);
+        if (member === 'GetText') {
+          return text as T;
+        }
+        throw new Error('org.freedesktop.DBus.Error.NotSupported');
+      };
+      const session = new AtspiSession(fake, fake);
+      assert.equal(await session.getText(createRef('/field')), text);
+      assert.deepEqual(calls, text ? ['GetText'] : ['GetText', 'Get']);
+    });
+  }
 
   it('reads and appends to a GTK entry that clamps negative end offsets to zero', async () => {
     const helper = new FakeHelper();
@@ -440,7 +476,7 @@ describe('typing instead of AT-SPI', () => {
 
   it('clears such an element with Select All and Backspace', async () => {
     const helper = new FakeHelper();
-    const driver = createDriver(helper);
+    const driver = createFocusedDriver(helper, {path: '/stubborn', role: ROLE.label});
     await driver.clear(driver.elements.register(createRef('/stubborn')));
     // The letter is a character, so that another keyboard layout is refused instead of pressing another key
     assert.deepEqual(helper.requests, [
@@ -475,7 +511,7 @@ describe('typing instead of AT-SPI', () => {
 
   it('types text with special keys even where AT-SPI works', async () => {
     const helper = new FakeHelper();
-    const driver = createDriver(helper);
+    const driver = createFocusedDriver(helper, {path: '/field', role: ROLE.text, text: 'ab'});
     await driver.setValue('x\uE007', driver.elements.register(createRef('/field')));
     assert.ok(helper.requests.includes('input.type x'));
     assert.ok(helper.requests.includes('input.key 96 true'));
@@ -501,7 +537,7 @@ describe('typing instead of AT-SPI', () => {
 
   it('explains what is missing when the helper cannot type', async () => {
     const helper = new FakeHelper(new HelperRequestError('no way to inject input', ERROR_UNAVAILABLE));
-    const driver = createDriver(helper);
+    const driver = createFocusedDriver(helper, {path: '/stubborn', role: ROLE.label});
     await assert.rejects(
       async () => await driver.setValue('x', driver.elements.register(createRef('/stubborn'))),
       /cannot safely update.*no way to inject input/s,

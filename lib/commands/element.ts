@@ -207,13 +207,12 @@ async function replaceText(
 ): Promise<void> {
   const {atspi} = driver.requireApp();
   const ref = driver.elements.resolve(elementId);
-  let focused = false;
   const ok = await runGuarded(async () => {
-    focused = await atspi.grabFocus(ref).catch(rethrowIfGone(() => false));
+    await atspi.grabFocus(ref).catch(rethrowIfGone(() => false));
     return await atspi.setTextContents(ref, text).catch(rethrowIfGone(() => false));
   });
   if (!ok) {
-    await focusAndType(driver, elementId, typeInstead, focused);
+    await focusAndType(driver, elementId, typeInstead, true);
   }
 }
 
@@ -225,13 +224,16 @@ async function focusAndType(
   driver: LinuxDriver,
   elementId: string,
   type: () => Promise<void>,
-  grabbed?: boolean,
+  focusAttempted = false,
 ): Promise<void> {
   const {atspi, appRef} = driver.requireApp();
   const ref = driver.elements.resolve(elementId);
   const focused = await runGuarded(async () => {
-    const accepted = grabbed ?? (await atspi.grabFocus(ref).catch(rethrowIfGone(() => false)));
-    return accepted || (await atspi.hasKeyboardFocus(appRef, ref).catch(rethrowIfGone(() => false)));
+    if (!focusAttempted) {
+      await atspi.grabFocus(ref).catch(rethrowIfGone(() => false));
+    }
+    // Even a successful GrabFocus may only move focus within a background window.
+    return await atspi.hasKeyboardFocus(appRef, ref).catch(rethrowIfGone(() => false));
   });
   if (!focused) {
     throw new errors.ElementNotInteractableError(

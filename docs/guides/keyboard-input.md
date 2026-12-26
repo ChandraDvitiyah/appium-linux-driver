@@ -19,9 +19,12 @@ entirely of one of GTK's usual mask characters (`●`, `•`, `✱`, `✺` or `*
 may be indistinguishable from ordinary text. The driver avoids reading back nonempty password fields even
 on GTK versions that expose their contents, since other toolkits can return a custom mask for the same role.
 
+This includes literal text such as a wildcard `*` or a separator `***`. Appending to it needs keyboard
+injection too, so on an unsupported compositor the command can fail even for a writable text field.
+
 The driver also uses the helper if it cannot read the existing text reliably or the element refuses an update.
-If the toolkit refuses to give the element focus (as GTK 4 can), the driver types only when the element
-already has focus in the active window. Otherwise it fails with `element not interactable`.
+Even when the toolkit accepts the focus request, the driver types only if the element reports focus
+in the active, non-minimized window. Otherwise it fails with `element not interactable`.
 Send Keys moves the caret to the end before typing. The fallback for `clear` selects all and deletes.
 
 The text may hold the [W3C special keys](https://www.w3.org/TR/webdriver/#keyboard-actions), such as `` (Enter):
